@@ -185,32 +185,7 @@ static uint8_t shade(uint16_t color)
     return (uint8_t)(3u-(luma*3u+127u)/255u);
 }
 
-static uint8_t text_pixel(const char (*lines)[24],uint32_t x,uint32_t y)
-{
-    static const uint8_t glyphs[36][7]={
-        {14,17,19,21,25,17,14},{4,12,4,4,4,4,14},{14,17,1,2,4,8,31},
-        {30,1,1,14,1,1,30},{2,6,10,18,31,2,2},{31,16,16,30,1,1,30},
-        {14,16,16,30,17,17,14},{31,1,2,4,8,8,8},{14,17,17,14,17,17,14},
-        {14,17,17,15,1,1,14},{14,17,17,31,17,17,17},{30,17,17,30,17,17,30},
-        {14,17,16,16,16,17,14},{30,17,17,17,17,17,30},{31,16,16,30,16,16,31},
-        {31,16,16,30,16,16,16},{14,17,16,23,17,17,15},{17,17,17,31,17,17,17},
-        {14,4,4,4,4,4,14},{7,2,2,2,2,18,12},{17,18,20,24,20,18,17},
-        {16,16,16,16,16,16,31},{17,27,21,21,17,17,17},{17,25,21,19,17,17,17},
-        {14,17,17,17,17,17,14},{30,17,17,30,16,16,16},{14,17,17,17,21,18,13},
-        {30,17,17,30,20,18,17},{15,16,16,14,1,1,30},{31,4,4,4,4,4,4},
-        {17,17,17,17,17,17,14},{17,17,17,17,17,10,4},{17,17,17,21,21,27,17},
-        {17,17,10,4,10,17,17},{17,17,10,4,4,4,4},{31,1,2,4,8,16,31}};
-    if(x==0u||x==159u||y==0u||y==127u)return 3u;
-    if(x<8u||x>=152u||y<8u||y>=120u)return 0;
-    x-=8u;y-=8u;uint32_t line=y/16u,row=(y%16u)/2u,column=x/6u,bit=x%6u;
-    if(line>=7u||row>=7u||column>=24u||bit>=5u)return 0;
-    uint8_t c=(uint8_t)lines[line][column],mask=0;
-    if(c>='0'&&c<='9')mask=glyphs[c-'0'][row];
-    else if(c>='A'&&c<='Z')mask=glyphs[c-'A'+10u][row];
-    else if(c==':')mask=row==2u||row==5u?4u:0u;
-    else if(c=='+')mask=row==3u?14u:(row==2u||row==4u?4u:0u);
-    return (mask&(16u>>bit))?3u:0u;
-}
+#include "hal/pp502x/boot_text_pixels.inc"
 
 static bool draw(uint16_t color,const char (*lines)[24],bool disk_screen,bool symbol_visible)
 {
@@ -241,54 +216,12 @@ failed:
 
 bool ln_lcd_fill(uint16_t color){return draw(color,0,false,false);}
 bool ln_target_disk_screen(bool symbol_visible){return draw(0xffffu,0,true,symbol_visible);}
-#if defined(LINNET_IMAGE_BOOT)
-bool ln_lcd_boot(void)
+static bool draw_text(const char lines[7][24])
 {
-    static const char lines[7][24]={"LINNET","MP102","STARTING"};
     return draw(0xffffu,lines,false,false);
 }
-bool ln_lcd_boot_apple(void)
-{
-    static const char lines[7][24]={"APPLE IPOD SOFTWARE","","STARTING"};
-    return draw(0xffffu,lines,false,false);
-}
-bool ln_lcd_boot_menu(uint32_t available,uint32_t selected,bool starting)
-{
-    char lines[7][24]={"CHOOSE STARTUP","","","","WHEEL: CHOOSE",
-        "CENTER: START","AUTO: LINNET 30 SEC"};
-    if(starting){
-        const char *name=selected==3u?"APPLE SOFTWARE":selected==2u?"ROCKBOX":"LINNET";
-        const char *prefix="STARTING ";uint32_t at=0;
-        while(prefix[at]){lines[2][at]=prefix[at];++at;}
-        for(uint32_t i=0;name[i];++i)lines[2][at+i]=name[i];
-        for(uint32_t row=4u;row<7u;++row)lines[row][0]=0;
-    }else if(!available){
-        const char *message="CHECKING STARTUP FILES";
-        for(uint32_t i=0;message[i];++i)lines[2][i]=message[i];
-    }else{
-        uint32_t row=1u;
-        static const char *names[3]={"LINNET","ROCKBOX","APPLE SOFTWARE"};
-        for(uint32_t choice=1u;choice<=3u;++choice){
-            if(!(available&(1u<<(choice-1u))))continue;
-            lines[row][0]=choice==selected?'+':' ';
-            lines[row][1]=' ';
-            const char *name=names[choice-1u];
-            for(uint32_t i=0;name[i];++i)lines[row][i+2u]=name[i];
-            ++row;
-        }
-    }
-    return draw(0xffffu,lines,false,false);
-}
-#endif
-bool ln_lcd_fault(uint32_t reason,const uint8_t build_id[32])
-{
-    static const char hex[]="0123456789ABCDEF";
-    char lines[7][24]={"LINNET STOPPED","CODE 00000000","BUILD 0000000000000000",
-        "RESTARTING","MENU+CENTER: RESET","CENTER+PLAY: DISK"};
-    for(uint32_t i=0;i<8u;++i)lines[1][5u+i]=hex[(reason>>(28u-i*4u))&15u];
-    for(uint32_t i=0;i<8u;++i){lines[2][6u+i*2u]=hex[build_id[i]>>4];lines[2][7u+i*2u]=hex[build_id[i]&15u];}
-    return draw(0xffffu,lines,false,false);
-}
+#define LINNET_BOOT_MODEL_TEXT "MP102"
+#include "hal/pp502x/boot_text_screens.inc"
 #if !defined(LINNET_PROFILE_RELEASE)
 void ln_lcd_diagnostics(uint32_t output[8])
 {

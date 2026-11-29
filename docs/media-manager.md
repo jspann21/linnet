@@ -54,7 +54,7 @@ remaining restarts are automatic. If interrupted, reconnect the same iPod and
 choose **Resume Classic installation**. Other interrupted installations offer
 **Resume installation**.
 
-Monochrome 4G, Photo/Color, Video, and Classic 6G, 6.5G and 7G support Rockbox
+Nano 1G, monochrome 4G, Photo/Color, Video, and Classic 6G, 6.5G and 7G support Rockbox
 alongside Linnet and Apple software in the startup chooser. Setup verifies
 Rockbox files for your model. To add Rockbox later, copy its firmware files
 without installing its bootloader, then choose **Startup software → Rockbox**
@@ -129,7 +129,7 @@ skipped. **Export M3U…** saves the selected playlist to your computer.
 
 ### Games
 
-On Photo, Video, and Classic, open **Games**, select the games you want, and
+On Nano 1G, Photo, Video, and Classic, open **Games**, select the games you want, and
 choose **Update games on iPod**. Eject safely and restart Linnet. Built-in game
 packages are included with the app and firmware ZIPs.
 
@@ -161,7 +161,7 @@ On a supported device:
    in those folders.
 
 Apple library updates require a supported iPod with FAT32 storage. Monochrome
-iPods offer Music only; Photo / Color offers Music and Photos; Video and Classic
+iPods offer Music only; Nano 1G and Photo / Color offer Music and Photos; Video and Classic
 also support Videos. Classic may ask you to reconnect in Apple Disk Mode to read
 its Apple identifier. Compatible plain-text Notes are read directly by Apple OS.
 Existing Apple tracks and playlists are preserved.
@@ -203,7 +203,7 @@ remove the desktop app.
 ## Update firmware and startup settings
 
 Connect in Disk Mode and open **iPod setup → Change firmware…**. Choose a new
-matching User or Developer ZIP, then **Update firmware**. On iPod Video, Photo,
+matching User or Developer ZIP, then **Update firmware**. On iPod Video, Nano 1G, Photo,
 and 4th-generation monochrome models with a User startup selector, the first
 Developer update also updates the startup selector. Windows asks for
 administrator approval when the selector is installed in the firmware partition.

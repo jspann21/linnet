@@ -189,7 +189,8 @@ def publish_photos(package, *, disk_number, expected_disk_serial,
     root = Path(identity['root'])
     from .media_manager import _identify
     target = identity.get('native_target_id') or _identify(identity)['target_id']
-    if candidate['version'] != (0 if target == 'photo4g-p98' else 1):
+    from .photo_grid import GRID_SHAPES, packed_photos
+    if target not in GRID_SHAPES or candidate['version'] != int(packed_photos(target)):
         raise ValueError('photo package layout differs from the device target')
     if grid_candidate is not None and grid_candidate['target'] != target:
         raise ValueError('photo grid differs from the device target')

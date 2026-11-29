@@ -14,8 +14,8 @@ static void arcade_type(const struct ln_ui_canvas_context *c,int32_t x,int32_t y
         uint32_t n=ch-f->first,w=f->width,h=f->height,offset=n*w*h;int32_t gx=x,gy=y;
         if(f->glyphs){const struct ln_ui_glyph *g=&f->glyphs[n];w=g->w;h=g->h;offset=g->offset;gx+=g->x;gy+=g->y;}
         for(uint32_t yy=0;yy<h;++yy)for(uint32_t xx=0;xx<w;++xx){int32_t px=gx+(int32_t)xx,py=gy+(int32_t)yy;
-            if(px<0||px>=(int32_t)LINNET_UI_WIDTH||py<0||py>=(int32_t)LINNET_UI_HEIGHT||px<c->clip_x||px>=c->clip_x+c->clip_w||py<c->clip_y||py>=c->clip_y+c->clip_h||px<c->x||px>=c->x+c->w||py<c->y||py>=c->y+c->h)continue;
-            uint32_t a=f->alpha[offset+yy*w+xx];if(a)c->pixels[py*LINNET_UI_WIDTH+px]=arcade_mix(ink,c->pixels[py*LINNET_UI_WIDTH+px],a);
+            if(px<0||px>=(int32_t)GAME_DRAW_WIDTH||py<0||py>=(int32_t)GAME_DRAW_HEIGHT||px<c->clip_x||px>=c->clip_x+c->clip_w||py<c->clip_y||py>=c->clip_y+c->clip_h||px<c->x||px>=c->x+c->w||py<c->y||py>=c->y+c->h)continue;
+            uint32_t a=f->alpha[offset+yy*w+xx];if(a)c->pixels[py*GAME_DRAW_WIDTH+px]=arcade_mix(ink,c->pixels[py*GAME_DRAW_WIDTH+px],a);
         }
         x+=(int32_t)(f->advances?f->advances[n]:f->advance);
     }
@@ -49,15 +49,15 @@ static void arcade_shade(const struct ln_ui_canvas_context *c,int32_t x,int32_t 
     static const uint8_t dither[4][4]={{0,8,2,10},{12,4,14,6},{3,11,1,9},{15,7,13,5}};
     int32_t left=x>c->clip_x?x:c->clip_x,right=x+w<c->clip_x+c->clip_w?x+w:c->clip_x+c->clip_w;
     if(left<c->x)left=c->x;if(right>c->x+c->w)right=c->x+c->w;
-    if(left<0)left=0;if(right>(int32_t)LINNET_UI_WIDTH)right=LINNET_UI_WIDTH;
+    if(left<0)left=0;if(right>(int32_t)GAME_DRAW_WIDTH)right=GAME_DRAW_WIDTH;
     for(int32_t row=0;row<h;++row){int32_t yy=y+row;
-        if(yy<0||yy>=(int32_t)LINNET_UI_HEIGHT||yy<c->clip_y||yy>=c->clip_y+c->clip_h||yy<c->y||yy>=c->y+c->h)continue;
+        if(yy<0||yy>=(int32_t)GAME_DRAW_HEIGHT||yy<c->clip_y||yy>=c->clip_y+c->clip_h||yy<c->y||yy>=c->y+c->h)continue;
         int32_t r=(top>>11)*256+((int32_t)(bottom>>11)-(top>>11))*256*row/(h-1);
         int32_t g=((top>>5)&63)*256+((int32_t)((bottom>>5)&63)-((top>>5)&63))*256*row/(h-1);
         int32_t b=(top&31)*256+((int32_t)(bottom&31)-(top&31))*256*row/(h-1);
         uint16_t inks[4];for(uint32_t k=0;k<4u;++k){int32_t d=dither[yy&3][k]*16;
             inks[k]=(uint16_t)((((r+d)>>8)<<11)|(((g+d)>>8)<<5)|((b+d)>>8));}
-        uint16_t *pixels=c->pixels+yy*LINNET_UI_WIDTH;
+        uint16_t *pixels=c->pixels+yy*GAME_DRAW_WIDTH;
         int32_t xx=left;
         for(;xx<right&&(xx&3);++xx)pixels[xx]=inks[xx&3];
         for(;xx+3<right;xx+=4){

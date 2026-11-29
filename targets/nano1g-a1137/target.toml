@@ -1,0 +1,84 @@
+id = "nano1g-a1137"
+name = "Linnet for iPod nano (1st generation)"
+aliases = ["nano1g", "a1137"]
+image_target = 4
+board_id = "a1137"
+model_alias = "a1137"
+soc = "pp5022"
+audio_codec = "wm8975"
+battery_capacity_mah = 330
+battery_capacity_step_mah = 10
+idle_clock_hz = 30000000
+hal_family = "pp502x"
+cpu = "arm7tdmi"
+architecture = "armv4t"
+endianness = "little"
+sdram_bytes = 33554432
+os_capacity_bytes = 8388608
+resident_limit_bytes = 8126464
+stage_address = 16777216
+stage_bytes = 8388608
+recovery_snapshot_address = 31457280
+recovery_snapshot_bytes = 1048576
+storage_max_read_sectors = 192
+lcd_width = 176
+lcd_height = 132
+lcd_format = "rgb565-swapped"
+coverflow_cache = "compact"
+game_presentation = "compact176"
+presentation_policy = { music_hint_menu_back = true, compact_status_clock = true }
+capabilities = { photos = true, video = true, themes = true, cover_flow = true, games = true }
+photo_grid = { header_height = 21, count_height = 0, columns = 4, rows = 3, thumb_width = 40, thumb_height = 30, packed = true }
+media_photo_width = 176
+media_photo_height = 108
+media_video_width = 176
+media_video_height = 132
+media_video_fps = 12
+media_video_color = "rgb565"
+media_video_backend = "ipvf"
+video_catalog_cache = "paged"
+media_art_side = 64
+media_video_extensions = [".ipvf"]
+cop_display = false
+runtime_policy = { merge_startup_preferences = true, resident_monitor = true, music_browse_index = true }
+entry_address = 0
+load_address = 0
+mailbox_address = 33550336
+mailbox_bytes = 4096
+
+[retail]
+apple_library_model = "MA352"
+apple_library_folders = ["Music", "Photos"]
+usb_vid = 1452
+usb_pid = 4618
+require_product_serial = true
+board_names = []
+model_numbers = ["MA350", "MA352", "MA004", "MA099", "MA005", "MA107"]
+regulatory_models = ["A1137"]
+
+firmware_signature = { offset = 32, ascii = "portalplayer" }
+
+[native_storage]
+usb_vid = 4617
+usb_pid = 20561
+model = "LINNET NANO 1G USB Device"
+friendly_name = "LINNET NANO 1G"
+sector_bytes = [512]
+
+[installer]
+enabled = true
+boot_layout = "ipod-directory"
+file_loader = ".rockbox/rockbox.ipod"
+wrapper_model = "nano"
+wrapper_checksum_seed = 4
+firmware_header_magic = "5d69685b"
+firmware_header_field = 3
+firmware_partition_types = [0]
+media_partition_types = [6, 11, 12, 14]
+firmware_entry_type = "soso"
+max_firmware_bytes = 268435456
+
+[resources]
+music_titles_address = 32636928
+music_titles_bytes = 851968
+coverflow_catalog_slots = 2048

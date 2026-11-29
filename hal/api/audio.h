@@ -20,6 +20,9 @@ struct ln_audio_status {
      * when this stream has no queued PCM, so media I/O can proceed. */
     uint32_t interactive;
 };
+#if LINNET_AUDIO_BIASED_STANDBY
+bool ln_audio_prepare_standby(void);
+#endif
 bool ln_audio_init(uint32_t rate);
 #if defined(LINNET_IMAGE_OS)
 /* A configured playback stream owns the sink even before it starts. */

@@ -1,4 +1,5 @@
 #include "preferences.h"
+#include "battery_capacity.h"
 #include "boot/include/linnet_bytes.h"
 #include "settings.h"
 #include "services/storage/storage.h"
@@ -16,7 +17,7 @@ static const uint32_t shutdown_seconds[]={0,60,120,300,600,900,1800,3600,7200};
 static const char *const shutdown_labels[]={"Off","1 min","2 min","5 min","10 min","15 min","30 min","1 hour","2 hours"};
 static uint8_t shutdown_choice[2];
 static char shutdown_label[2][32];
-static uint32_t choice=4,revision,record_revision,battery_capacity=1200;
+static uint32_t choice=4,revision,record_revision,battery_capacity=LINNET_BATTERY_CAPACITY_MAH;
 /* SETT byte 7 bits 6..7: 0 Classic, 1 reserved, 2 Low, 3 High. */
 static uint8_t click_tone;
 /* SETT capacity word: bits 0..15 mAh, 16..18 attenuation (0..4),
@@ -93,7 +94,7 @@ void ln_display_settings_diagnostics(uint32_t words[8]){
     words[7]=(loaded?1u:0u)|(theme_loaded?2u:0u);
 }
 #endif
-void ln_display_settings_init(void){menus_loaded=false;about_loaded=false;about_phase=about_count=about_percent=0;about_ata_ready=false;about_ata_count=0;for(uint32_t i=0;i<LN_GAME_COUNT;++i)game_best[i]=0;shutdown_choice[0]=shutdown_choice[1]=0;clock_12=false;update_known=false;for(uint32_t i=0;i<5;++i)update_labels[i][0]=0;battery_capacity=1200;choice=4;click_tone=0;click_volume=4;click_output=LN_CLICK_AUTO;click_enabled=true;click_fallback_ready=click_changed=click_volume_changed=click_output_changed=click_enabled_changed=false;video_resume[0]=video_resume[1]=0;video_options=8u;revision=record_revision=0;loaded=dirty=false;record_first_dirty_at=record_last_dirty_at=0;theme_index=UINT32_MAX;theme_revision=0;theme_loaded=theme_dirty=theme_available=step_busy=prefs_dirty=prefs_menus=false;prefs_revision=0;ln_preferences_restore_brightness(100);for(uint32_t i=0;i<16;++i)photo_resume[i]=0;
+void ln_display_settings_init(void){menus_loaded=false;about_loaded=false;about_phase=about_count=about_percent=0;about_ata_ready=false;about_ata_count=0;for(uint32_t i=0;i<LN_GAME_COUNT;++i)game_best[i]=0;shutdown_choice[0]=shutdown_choice[1]=0;clock_12=false;update_known=false;for(uint32_t i=0;i<5;++i)update_labels[i][0]=0;battery_capacity=LINNET_BATTERY_CAPACITY_MAH;choice=4;click_tone=0;click_volume=4;click_output=LN_CLICK_AUTO;click_enabled=true;click_fallback_ready=click_changed=click_volume_changed=click_output_changed=click_enabled_changed=false;video_resume[0]=video_resume[1]=0;video_options=8u;revision=record_revision=0;loaded=dirty=false;record_first_dirty_at=record_last_dirty_at=0;theme_index=UINT32_MAX;theme_revision=0;theme_loaded=theme_dirty=theme_available=step_busy=prefs_dirty=prefs_menus=false;prefs_revision=0;ln_preferences_restore_brightness(100);for(uint32_t i=0;i<16;++i)photo_resume[i]=0;
 #if LINNET_RETAIL_CLICKER_ROUTING
     click_output=LN_CLICK_BOTH;
 #endif
@@ -196,8 +197,9 @@ const char *ln_battery_capacity_label(void){
     prefix=" mAh";while(*prefix)battery_label[at++]=*prefix++;battery_label[at]=0;return battery_label;
 }
 bool ln_battery_capacity_adjust(int32_t direction){
-    if(!direction||(direction<0&&battery_capacity==50u)||(direction>0&&battery_capacity==10000u))return false;
-    battery_capacity=direction<0?battery_capacity-50u:battery_capacity+50u;
+    uint32_t next=ln_battery_capacity_next(battery_capacity,direction);
+    if(next==battery_capacity)return false;
+    battery_capacity=next;
     mark_record_dirty();++revision;return true;
 }
 /* SETT stores display, photo, video, battery and music state in one current
@@ -224,7 +226,7 @@ static int read_record(uint8_t raw[480],uint32_t *offset,uint32_t *length){
     uint32_t saved_video[2]={ln_read_le32(raw+20),ln_read_le32(raw+24)};
     if(!valid_photo(saved_photo))return malformed_record();
     uint32_t packed_capacity=ln_read_le32(raw+28),saved_capacity=packed_capacity&65535u,attenuation=(packed_capacity>>16)&7u;
-    if(saved_capacity<50u||saved_capacity>10000u||saved_capacity%50u||attenuation>4u||(packed_capacity>>22))return malformed_record();
+    if(!ln_battery_capacity_valid(saved_capacity)||attenuation>4u||(packed_capacity>>22))return malformed_record();
     uint8_t saved_tone=raw[7]>>6,saved_output=(packed_capacity>>19)&3u;
     if(saved_tone==1u)return malformed_record();
     bool saved_enabled=!(packed_capacity&(1u<<21));
@@ -244,7 +246,7 @@ static int read_record(uint8_t raw[480],uint32_t *offset,uint32_t *length){
     *offset=32;*length=bytes-36;loaded=true;return 1;
 }
 static int write_record(uint8_t raw[480],const uint8_t *data,uint32_t length,bool existing){
-    if(length>444||!valid_photo(photo_resume)||battery_capacity<50u||battery_capacity>10000u||battery_capacity%50u||click_volume>4u||click_output>LN_CLICK_HEADPHONES)return 0;
+    if(length>444||!valid_photo(photo_resume)||!ln_battery_capacity_valid(battery_capacity)||click_volume>4u||click_output>LN_CLICK_HEADPHONES)return 0;
     uint32_t index=ln_read_le32(photo_resume+4),flags=ln_read_le32(photo_resume+8);
     if(index>65535u||(flags&255u)>5u||((flags>>8)&255u)>3u||(flags>>16)>2u)return 0;
     uint8_t packed7=(uint8_t)((clock_12?1u:0u)|((video_options&3u)<<1)|(((video_options>>2)&1u)<<3)|(((video_options&8u)?0u:1u)<<4)|(((video_options>>4)&1u)<<5)|(click_tone<<6));

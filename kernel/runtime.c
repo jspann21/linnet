@@ -916,6 +916,9 @@ bool ln_runtime_init(void){
     LN_BOOT_STAMP(LN_BT_OS_MEDIA);
     if(!ln_input_init())ln_panic(30,3,0);
     if(!ln_power_init())ln_panic(30,4,0);
+#if LINNET_AUDIO_BIASED_STANDBY
+    if(!ln_audio_prepare_standby())ln_panic(30,4,0);
+#endif
     if(!ln_display_init())ln_panic(30,5,ln_display_init_error());
 #if defined(LINNET_AUDIO)
     /* Correct the resident monitor before the first COP presentation. */
@@ -1187,6 +1190,9 @@ void ln_runtime_step(void){
     uint32_t previous_buttons=input.buttons;
 #endif
     bool previous_touch=input.touched;
+#if LINNET_AUDIO_BIASED_STANDBY
+    bool previous_headphones=input.headphones;
+#endif
     bool poll_input=(wakes&(LINNET_WAKE_INPUT|LINNET_WAKE_GPIO|LINNET_WAKE_TIMER))!=0;
 #if LINNET_RUNTIME_POWER_POLICY
     /* A due sample must advance even before the first timer/wheel IRQ. An
@@ -1194,6 +1200,9 @@ void ln_runtime_step(void){
     poll_input=poll_input||(int32_t)(ln_time_us()-ln_input_deadline(now))>=0;
 #endif
     if(poll_input&&ln_input_poll(&input)){
+#if LINNET_AUDIO_BIASED_STANDBY
+        if(previous_headphones!=input.headphones)(void)ln_audio_prepare_standby();
+#endif
 #if LINNET_RUNTIME_POWER_POLICY
         if(!ln_power_policy_fast(true))ln_panic(30,14,ln_core_clock_failure());
 #endif

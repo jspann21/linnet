@@ -25,7 +25,7 @@ compiler also discovers. These screens are compiled into the OS; see the
 [UI SDK](../sdk/README.md) for templates and menu integration.
 
 Targets select their HAL, memory layout, capabilities, and presentation through
-manifests. Photo, Video, and monochrome 4G use PP502x; Classic uses S5L8702.
+manifests. Nano 1G, Photo, Video, and monochrome 4G use PP502x; Classic uses S5L8702.
 See the [porting guide](../targets/README.md) for source resolution and validation.
 
 Optional runtime power policies consume workload hints through
@@ -94,7 +94,7 @@ policy.
 | --- | --- |
 | Music | Native decoders feed a PCM ring and DMA; metadata and next-track preparation share a bounded work budget. |
 | Photos | Host-prepared RGB565 tiles, paged metadata, and fixed caches; bounded JPEG fallback where available. |
-| Video | IPVF on Photo, BCM2722 video on M25, and the native MP4 backend on Classic. Preparation and limits follow the target. |
+| Video | IPVF on Nano 1G and Photo, BCM2722 video on M25, and the native MP4 backend on Classic. Preparation and limits follow the target. |
 | Files | Host-sorted directory pages and prepared previews; M25 retains validated pages and their live folder handles for repeat navigation. |
 | UI | Immutable compiled scenes, baked fonts, runtime state, and bounded rendering. Target/profile layouts use the appropriate display geometry. |
 | Settings | Validated records and redundant publication; rendering does not write storage. |

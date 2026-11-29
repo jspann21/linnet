@@ -4,6 +4,7 @@ Video preparation depends on the target:
 
 | Target | Playback path |
 | --- | --- |
+| Nano 1G | Prepared IPVF with RGB565 frames and IMA ADPCM audio |
 | Photo P98 | Prepared IPVF with RGB565 frames and IMA ADPCM audio |
 | Video M25 | H.264 Baseline or MPEG-4 Simple Profile through BCM2722, with AAC audio |
 | Classic N25 | Native MP4 backend with H.264 and MPEG-4 playback |

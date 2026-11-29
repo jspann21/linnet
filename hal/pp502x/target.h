@@ -15,6 +15,8 @@ uint16_t ln_target_charge_limit_get(void);
 void ln_target_charge_limit_set(uint16_t milliamps);
 void ln_target_backlight(bool on, uint8_t brightness);
 void ln_target_ata_power(bool on);
+/* Board-owned admission and controller setup for conservative PIO bring-up. */
+bool ln_target_ata_prepare_pio(void);
 void ln_target_switches_prepare(void);
 uint32_t ln_target_switches_read(void);
 void ln_target_switches_rearm(uint32_t sample);

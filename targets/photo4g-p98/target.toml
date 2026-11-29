@@ -25,6 +25,7 @@ capabilities = { video = true, cover_flow = true, games = true }
 game_presentation = "photo220"
 presentation_policy = { battery_theme_monochrome = false }
 coverflow_cache = "compact"
+photo_grid = { header_height = 21, count_height = 0, columns = 5, rows = 5, thumb_width = 40, thumb_height = 30, packed = false }
 media_photo_width = 220
 media_photo_height = 156
 media_video_width = 220
@@ -43,6 +44,8 @@ mailbox_address = 33550336
 mailbox_bytes = 4096
 
 [retail]
+apple_library_model = "M9585"
+apple_library_folders = ["Music", "Photos"]
 usb_vid = 1452
 usb_pid = 4612
 board_names = ["iPod P98"]

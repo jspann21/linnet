@@ -11,14 +11,14 @@ The [music format guide](music-format.md) describes how PODB references artwork.
 
 | Target | Playback artwork | Cover Flow |
 | --- | --- | --- |
-| Photo P98 | 64 × 64 RGB565 cover | 96 × 96 cover plus reflection |
+| Nano 1G and Photo P98 | 64 × 64 RGB565 cover | 96 × 96 cover plus reflection |
 | Monochrome Q21 | 64 × 64 cover prepared for four gray levels, stored as RGB565 | Disabled |
 | Video M25 | One bundle containing 160 × 160 and 112 × 112 RGB565 renditions | 130 × 130 cover plus reflection |
 | Classic N25 | One bundle containing 160 × 160, 112 × 112, and 126 × 126 RGB565 renditions | 130 × 130 cover plus reflection |
 
 Playback files live under `/.LINNET/ART/`. PODB records their path, dimensions,
 encoding, byte length, and CRC. Encoding 2 identifies the Video/Classic bundles;
-encoding 1 identifies the Photo/Monochrome square covers. Each bundled rendition
+encoding 1 identifies the square covers listed above. Each bundled rendition
 is resized from the normalized source rather than from another small rendition.
 
 The 112 px and 126 px renditions match their Now Playing layouts. Classic's
@@ -27,7 +27,7 @@ bar. In the 160 × 216 pane, the square cover is drawn at 216 × 216 and cropped
 equally at the sides. Home layout depends on the selected theme.
 
 Cover Flow uses a separate catalog tied to the music database. Video and Classic
-use `LCFN` tiles with a 256-entry RGB565 palette; Photo uses `LCF2`. Album rows
+use `LCFN` tiles with a 256-entry RGB565 palette; Nano 1G and Photo use `LCF2`. Album rows
 reference deduplicated tiles. The native mapped catalog also records the
 representative cover's playback identity and CRC.
 

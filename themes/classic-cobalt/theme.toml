@@ -1,10 +1,11 @@
 [theme]
 id = "linnet.theme.classic-cobalt"
 name = "Classic Cobalt"
+targets = ["nano1g-a1137", "classic6g-n25"]
 style = "standard"
 layout = "default"
-font = "../../../../sdk/assets/font-sans14.json"
-font_license = "../../../../sdk/assets/FONT-LICENSE.txt"
+font = "../../sdk/assets/font-sans14.json"
+font_license = "../../sdk/assets/FONT-LICENSE.txt"
 
 [colors]
 foreground = "#182740"
@@ -18,5 +19,5 @@ row_height = 28
 padding = 6
 
 [assets]
-music = "../../../../themes/default/music.ppm"
-artwork = "../../../../themes/default/artwork.ppm"
+music = "../default/music.ppm"
+artwork = "../default/artwork.ppm"

@@ -120,9 +120,9 @@ pause playback.
 | Targets | Loudness setting | EQ choices | Advanced |
 | --- | --- | --- | --- |
 | iPod Video and Classic | Sound Check: Off / Track / Album | Off, 11 named presets, Custom; five bands at 100 Hz, 250 Hz, 1 kHz, 4 kHz, 8 kHz | Balance, Channels, Crossfeed, Preamp, Dock line out |
-| iPod Photo and 4G monochrome | ReplayGain: Off / Track / Album | Off, Bass Booster, Vocal Booster, Custom; Bass 100 Hz and Treble 8 kHz | Balance, Channels, Crossfeed, Preamp |
+| iPod nano (1st generation), Photo, and 4G monochrome | ReplayGain: Off / Track / Album | Off, Bass Booster, Vocal Booster, Custom; Bass 100 Hz and Treble 8 kHz | Balance, Channels, Crossfeed, Preamp |
 
-All four targets include the click controls below.
+All targets include the click controls below.
 
 Clicker turns feedback on or off while preserving output, pitch and volume.
 Play/Pause and Next/Previous in Now Playing do not produce click feedback.
@@ -131,7 +131,7 @@ and connected headphones; Speaker always uses the internal piezo; Headphones
 stays silent when unplugged. Auto uses the speaker without headphones and
 switches to headphones when inserted. Click output defaults to Auto and click
 volume to 100%; saved choices are retained. Left/Right change a setting, and
-Select advances it. Each adjustment immediately previews the new settings.
+Select advances it. Pitch and click volume adjustments preview the new settings.
 Clicker Off or 0% click volume silences both outputs.
 Headphone clicks work during playback, pause, and idle; they also follow music
 volume and its configured limit. Piezo loudness remains independent of music volume.
@@ -163,7 +163,8 @@ Pause mutes both the digital signal and the analog output while retaining the
 playback position. Resume restores the output after queued audio and gain are ready.
 
 Power's auto-off timers include time spent playing music. Battery Capacity sets
-the installed battery's nominal rating in 50 mAh steps; it is not a charge reading.
+the installed battery's nominal rating in the mAh steps shown on screen;
+it is not a charge reading.
 
 ## Browsing and playback controls
 
@@ -177,7 +178,7 @@ Destructive playlist deletion retains its Cancel-first confirmation.
 In Now Playing, the wheel changes volume, Play toggles pause, Left/Right change
 tracks, Select opens Playback Options, and Menu returns to music browsing. In a
 video, Play toggles pause, Left/Right request a ten-second seek, and Menu exits.
-On iPod Video, Select also toggles pause; on Photo and Classic, it toggles the
+On iPod Video, Select also toggles pause; on Nano 1G, Photo and Classic, it toggles the
 controls. The TV output choice appears when TV Out is Ask.
 
 Files browses the mounted disk, including hidden and system folders. Select opens

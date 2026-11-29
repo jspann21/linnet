@@ -33,7 +33,18 @@ bool ln_codec_lineout(ln_codec_writer write,bool enabled){(void)write;(void)enab
 bool ln_codec_digital_mute(ln_codec_writer write,bool mute){return write(5,mute?8u:0u);}
 bool ln_codec_analog_mute(ln_codec_writer write,bool mute){
     if(mute){output_muted=true;return headphones(write,headphone_level,true,false);}
+#if LINNET_AUDIO_BIASED_STANDBY
+    /* DAC mute and zero DMA are active here. Open the PGA at its lowest
+     * audible code before stepping up to the requested headphone gain. */
+    if(!headphones(write,48u,false,false))return false;
+    for(uint16_t level=48u;level<headphone_level;){
+        level+=6u;
+        if(level>headphone_level)level=headphone_level;
+        if(!ln_core_delay_us(1000u)||!headphones(write,level,false,false))return false;
+    }
+#else
     if(!headphones(write,headphone_level,false,false))return false;
+#endif
     output_muted=false;return true;
 }
 bool ln_codec_mute(ln_codec_writer write,bool mute){
@@ -41,13 +52,35 @@ bool ln_codec_mute(ln_codec_writer write,bool mute){
         return digital&&analog;}
     return ln_codec_analog_mute(write,false)&&ln_codec_digital_mute(write,false);
 }
+#if LINNET_AUDIO_BIASED_STANDBY
+static bool bias_ready;
+bool ln_codec_standby(ln_codec_writer write,bool headphones_present){
+    /* Keep the loaded jack at its steady DC level between streams. The
+     * DACs stay off; an empty jack needs only the low-current reference. */
+    bool retained=bias_ready;
+    bias_ready=false;
+    if(!retained&&!write(0xf,0))return false;
+    if(!ln_codec_mute(write,true)||!write(0x19,0x140)||
+       !write(0x1a,headphones_present?0x60u:0u))return false;
+    bias_ready=true;
+    return true;
+}
+#endif
 bool ln_codec_off(ln_codec_writer write){
+#if LINNET_AUDIO_BIASED_STANDBY
+    bias_ready=false;
+#endif
     bool muted=ln_codec_mute(write,true),p2=write(0x1a,0),p1=write(0x19,0);return muted&&p2&&p1;
 }
 bool ln_codec_init(ln_codec_writer write,uint32_t rate){
     headphone_level=81;output_muted=true;
-    return write(0xf,0)&&write(5,8)&&ln_codec_volume(write,-400)&&write(0x19,0x1c0)&&
-        ln_core_delay_us(10000)&&ln_core_delay_us(10000)&&write(0x19,0xc0)&&
-        write(0x1a,0x1e0)&&write(7,0x42)&&ln_codec_rate(write,rate)&&
+#if LINNET_AUDIO_BIASED_STANDBY
+    if(!bias_ready&&!ln_codec_standby(write,false))return false;
+    if(!write(0x19,0xc0))return false;
+#else
+    if(!(write(0xf,0)&&write(5,8)&&ln_codec_volume(write,-400)&&write(0x19,0x1c0)&&
+        ln_core_delay_us(10000)&&ln_core_delay_us(10000)&&write(0x19,0xc0)))return false;
+#endif
+    return write(0x1a,0x1e0)&&write(7,0x42)&&ln_codec_rate(write,rate)&&
         write(0x22,0x100)&&write(0x23,0)&&write(0x24,0)&&write(0x25,0x100);
 }

@@ -9,7 +9,7 @@ uint32_t ln_pimg_crc_update(uint32_t crc,const uint8_t*p,uint32_t n){
 }
 __attribute__((minsize)) bool ln_pimg_header(const uint8_t*b,uint32_t size,struct ln_pimg_header*h){
     if(!b||!h||size<512||size>0x7fffffffu||b[0]!='L'||b[1]!='P'||b[2]!='I'||b[3]!='C'||
-#if LINNET_TARGET_NUMBER==98u
+#if !LINNET_PHOTO_PACKED_TILES
        ln_read_le16(b+4)!=0||!ln_bytes_zero(b+72,436u)||
 #else
        ln_read_le16(b+4)!=1||!ln_bytes_zero(b+456,52u)||
@@ -18,7 +18,7 @@ __attribute__((minsize)) bool ln_pimg_header(const uint8_t*b,uint32_t size,struc
        ln_read_le16(b+64)!=64||ln_read_le16(b+66)!=64||ln_read_le16(b+68)!=32||ln_read_le16(b+70)!=1||
        ln_crc32(b,508)!=ln_read_le32(b+508))return false;
     *h=(struct ln_pimg_header){size,ln_read_le32(b+16),ln_read_le32(b+20),ln_read_le32(b+24),ln_read_le32(b+28),ln_read_le32(b+32),ln_read_le32(b+36),ln_read_le32(b+40),ln_read_le32(b+44),ln_read_le32(b+48),ln_read_le32(b+52),ln_read_le32(b+56),ln_read_le32(b+60),ln_read_le32(b+508)
-#if LINNET_TARGET_NUMBER!=98u
+#if LINNET_PHOTO_PACKED_TILES
        ,b+72
 #endif
     };
@@ -29,7 +29,7 @@ __attribute__((minsize)) bool ln_pimg_header(const uint8_t*b,uint32_t size,struc
        !section(&at,h->string_at,h->string_bytes,1,size)||h->data_at<at||h->data_at-at>=512u)return false;
     at=h->data_at;
     if(!section(&at,h->data_at,h->photos,8192,size))return false;
-#if LINNET_TARGET_NUMBER==98u
+#if !LINNET_PHOTO_PACKED_TILES
     return h->tiles<=size-at&&size-at<=h->tiles*2048u;
 #else
     if(at!=size)return false;
@@ -73,7 +73,7 @@ __attribute__((minsize)) bool ln_pimg_level(const struct ln_pimg_header*h,const 
 }
 __attribute__((minsize)) bool ln_pimg_tile(const struct ln_pimg_header*h,const uint8_t*b,uint32_t index,uint32_t*offset,uint32_t*length,uint32_t*crc){
     if(index>=h->tiles)return false;*offset=ln_read_le32(b);*length=ln_read_le32(b+4);*crc=ln_read_le32(b+8);
-#if LINNET_TARGET_NUMBER==98u
+#if !LINNET_PHOTO_PACKED_TILES
     uint32_t base=h->data_at+h->photos*8192u;
     return *offset>=base&&*offset<h->size&&*length>=1u&&*length<=2048u&&*length<=h->size-*offset;
 #else

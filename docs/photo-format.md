@@ -26,7 +26,7 @@ operation handled by Media Manager.
 Host files use `.pimg`; the device reads `/.LINNET/PHOTOS/LIBRARY.PIM`.
 The header starts with `LPIC`. Version 0 stores compressed tiles in the library
 on the Photo 4G. Version 1 stores them in content-addressed packs under
-`/.LINNET/PHOTOS/PACKS/` on the Video 5G and Classic 6G. Both versions use
+`/.LINNET/PHOTOS/PACKS/` on Nano 1G, Video 5G and Classic 6G. Both versions use
 little-endian integers and RGB565 words.
 
 | Section | Purpose |
@@ -35,7 +35,7 @@ little-endian integers and RGB565 words.
 | Album and photo tables | Folder hierarchy, titles, image dimensions, and references |
 | Resolution levels and tile index | Locate compressed prepared pixels without loading a whole image |
 | UTF-8 string pool | Deduplicated titles and optional fallback paths |
-| Payloads | 64 × 64 thumbnails followed by compressed 32 × 32 RGB565 tiles on Photo 4G; Video 5G and Classic 6G keep tiles in separate packs |
+| Payloads | 64 × 64 thumbnails followed by compressed 32 × 32 RGB565 tiles on Photo 4G; Nano 1G, Video 5G and Classic 6G keep tiles in separate packs |
 
 `/.LINNET/PHOTOS/GRID.PGR` contains host-rendered thumbnails at each target's
 grid size and binds to the exact LPIC header. The iPod can display a prepared

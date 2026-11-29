@@ -44,6 +44,8 @@ allowed_themes = ["linnet.theme.ipod4g-mono"]
 default_theme = "linnet.theme.ipod4g-mono"
 
 [retail]
+apple_library_model = "M9282"
+apple_library_folders = ["Music"]
 usb_vid = 1452
 usb_pid = 4611
 board_names = ["iPod Q21"]

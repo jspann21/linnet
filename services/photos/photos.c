@@ -9,10 +9,10 @@
 #include "hal/api/ata.h"
 #include "hal/api/platform.h"
 #include "boot/include/linnet_boot.h"
-#define GRID_PAGE (LINNET_TARGET_NUMBER==1238u?15u:LINNET_TARGET_NUMBER==25u?30u:25u)
+#define GRID_PAGE LINNET_PHOTO_GRID_PAGE
 #define ROWS (2u*GRID_PAGE)
-#define THUMB_WIDTH (LINNET_TARGET_NUMBER==1238u?56u:LINNET_TARGET_NUMBER==25u?50u:40u)
-#define THUMB_HEIGHT (LINNET_TARGET_NUMBER==1238u?56u:LINNET_TARGET_NUMBER==25u?38u:30u)
+#define THUMB_WIDTH LINNET_PHOTO_THUMB_WIDTH
+#define THUMB_HEIGHT LINNET_PHOTO_THUMB_HEIGHT
 _Static_assert(ROWS*THUMB_WIDTH*THUMB_HEIGHT*2u<=262144u,"native grid cache exceeds photo arena");
 #define WIDTH LINNET_PHOTO_WIDTH
 #define HEIGHT LINNET_PHOTO_HEIGHT
@@ -39,7 +39,7 @@ static struct {
 static struct {
     struct ln_photo_jpeg jpeg;
     struct ln_pimg_header header;struct ln_pgrid_header grid;struct ln_fat32_file file,jpeg_file,grid_file;
-#if LINNET_TARGET_NUMBER!=98u
+#if LINNET_PHOTO_PACKED_TILES
     struct ln_fat32_file pack_file;uint32_t v_pack_at[LN_PIMG_PACK_COUNT],pack_bucket;bool pack_ready;char pack_path[96];
 #endif
     struct row rows[ROWS];struct tile tiles[TILES];struct ln_pimg_photo photo;struct ln_pimg_level levels[6];
@@ -116,7 +116,7 @@ static void copy(void*d,const void*s,uint32_t n){
     uint8_t*a=d;const uint8_t*b=s;while(n--)*a++=*b++;
 #endif
 }
-#if LINNET_TARGET_NUMBER!=98u
+#if LINNET_PHOTO_PACKED_TILES
 static void pack_name(uint32_t bucket){
     static const char hex[]="0123456789ABCDEF",prefix[]="/.LINNET/PHOTOS/PACKS/";
     uint32_t n=sizeof prefix-1u;copy(p.pack_path,prefix,n);
@@ -241,7 +241,7 @@ static int string_read(uint32_t at,uint32_t bytes,bool path){
 static void verify_begin(bool grid){
     p.metadata_valid=p.grid_cache=false;p.tile_records_count=0;p.verify_cached=p.verify_cursor=p.grid_at=0;
     p.verify_at=512u;p.verify_crc=UINT32_MAX;p.v_payload_at=p.header.data_at+p.header.photos*8192u;
-#if LINNET_TARGET_NUMBER!=98u
+#if LINNET_PHOTO_PACKED_TILES
     clear(p.v_pack_at,sizeof p.v_pack_at);p.pack_ready=false;
 #endif
     p.v_photos=p.v_levels=p.v_tiles=p.v_album=p.v_photo=p.v_level=p.v_width=p.v_height=p.v_text_bytes=p.v_more=p.v_code=p.v_min=0;
@@ -271,7 +271,7 @@ static bool verify_bytes(uint32_t at,const uint8_t*b,uint32_t n){
         if(index>h->tiles||n/12u>h->tiles-index)return false;
         for(uint32_t i=0;i<n;i+=12u){uint32_t offset,length,crc;
             if(!ln_pimg_tile(h,b+i,index+i/12u,&offset,&length,&crc))return false;
-#if LINNET_TARGET_NUMBER==98u
+#if !LINNET_PHOTO_PACKED_TILES
             if(offset!=p.v_payload_at)return false;p.v_payload_at+=length;
 #else
             uint32_t bucket=offset>>27u,local=offset&(LN_PIMG_PACK_LIMIT-1u);
@@ -299,7 +299,7 @@ static bool verify_bytes(uint32_t at,const uint8_t*b,uint32_t n){
                 if(l.width>w||l.height>height||(!p.v_level&&(l.width>WIDTH||l.height>HEIGHT))||(p.v_level&&(l.width<p.v_width||l.height<p.v_height||(l.width==p.v_width&&l.height==p.v_height))))return false;
                 p.v_width=l.width;p.v_height=l.height;p.v_tiles+=l.count;if(++p.v_level==levels){++p.v_photo;p.v_level=0;}}
             else {uint32_t offset,length,crc;if(!ln_pimg_tile(h,p.verify_record,index,&offset,&length,&crc))return false;
-#if LINNET_TARGET_NUMBER==98u
+#if !LINNET_PHOTO_PACKED_TILES
                 if(offset!=p.v_payload_at)return false;p.v_payload_at+=length;
 #else
                 uint32_t bucket=offset>>27u,local=offset&(LN_PIMG_PACK_LIMIT-1u);
@@ -917,21 +917,21 @@ static void photo_step(void){
             ++p.tile_group_count;
         }
         p.tile_group_cursor=0;
-#if LINNET_TARGET_NUMBER==98u
+#if !LINNET_PHOTO_PACKED_TILES
         p.phase=TILE_DATA;
 #else
         uint32_t bucket=p.tile_group_at>>27u;
         p.phase=p.pack_ready&&p.pack_bucket==bucket?TILE_DATA:PACK_OPEN;
 #endif
         return;}
-#if LINNET_TARGET_NUMBER!=98u
+#if LINNET_PHOTO_PACKED_TILES
     if(p.phase==PACK_OPEN){uint32_t bucket=p.tile_group_at>>27u;pack_name(bucket);
         r=open_file(p.pack_path,&p.pack_file);if(!r)return;
         if(r<0||p.pack_file.size!=ln_read_le32(p.header.packs+bucket*12u+8u)){image_fail(11);return;}
         p.pack_bucket=bucket;p.pack_ready=true;p.phase=TILE_DATA;return;}
 #endif
     if(p.phase==TILE_DATA){
-#if LINNET_TARGET_NUMBER==98u
+#if !LINNET_PHOTO_PACKED_TILES
         r=read_at(&p.file,p.tile_group_at,photo_scratch,p.tile_group_bytes);
 #else
         r=read_at(&p.pack_file,p.tile_group_at&(LN_PIMG_PACK_LIMIT-1u),photo_scratch,p.tile_group_bytes);

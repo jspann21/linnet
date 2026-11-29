@@ -8,6 +8,9 @@
 #include "hal/api/platform.h"
 #include "hal/api/power.h"
 #include "hal/codecs/codec.h"
+#if LINNET_AUDIO_BIASED_STANDBY
+#include "hal/api/input.h"
+#endif
 #if defined(LINNET_HEADPHONE_CLICK_STANDBY) && defined(LINNET_IMAGE_OS)
 #include "hal/codecs/wm8758.h"
 #endif
@@ -24,7 +27,7 @@
 /* Cleared cursors publish only submitted PCM; DMA never reads unused slots. */
 static uint32_t ring[LINNET_AUDIO_RING_FRAMES] __attribute__((section(".media_workspace"),aligned(32)));
 static uint32_t silence[CHUNK] __attribute__((aligned(32)));
-#if defined(LINNET_TARGET_VIDEO5G_M25)
+#if LINNET_AUDIO_RAMP_ONSET
 /* Fade a resume without modifying queued media or the DMA-owned ring. */
 static uint32_t onset[CHUNK] __attribute__((aligned(32)));
 static volatile uint32_t fade_remaining;
@@ -112,7 +115,7 @@ static void arm(bool drain)
          * Video traces exceeded it when an entire176-frame click ran here. */
         if(count>64u)count=64u;
     }
-#if defined(LINNET_TARGET_VIDEO5G_M25)
+#if LINNET_AUDIO_RAMP_ONSET
     if(real_block&&fade_remaining){
         /* Arm only the onset. Copying the remainder of a 1024-frame block
          * here can exhaust the 16-frame FIFO before DMA is rearmed. */
@@ -196,17 +199,35 @@ bool ln_audio_halt(void)
     if(!halted){codec_ready=false;state.fault=3;}
     return halted;
 }
+#if LINNET_AUDIO_BIASED_STANDBY
+static bool standby(void)
+{
+    struct ln_input_state input;
+    ln_input_snapshot(&input);
+    if(ln_codec_standby(codec,input.headphones!=0))return true;
+    (void)ln_codec_off(codec);
+    return false;
+}
+bool ln_audio_prepare_standby(void)
+{
+    return owned||standby();
+}
+#endif
 bool ln_audio_stop(void)
 {
     click_owned=false;
     if(!owned)return true;
     bool muted=ln_audio_halt();
     if(!dma_quiet)return false;
-    bool powered_off=ln_codec_off(codec);
+#if LINNET_AUDIO_BIASED_STANDBY
+    bool stopped=muted&&!state.fault?standby():ln_codec_off(codec);
+#else
+    bool stopped=ln_codec_off(codec);
+#endif
     REG(0x60006004u)|=0x800u;
     REG(0x6000600cu)&=~0x800u;
     state.initialized=0;owned=false;codec_ready=false;halted=false;head=tail=0;
-    return muted&&powered_off;
+    return muted&&stopped;
 }
 bool ln_audio_init(uint32_t rate)
 {
@@ -240,7 +261,7 @@ bool ln_audio_init(uint32_t rate)
     codec_ready=true;
 stream_ready:
     digital_muted=true;if(!warm)output_muted=true;mute_until=0;drain_until=0;
-#if defined(LINNET_TARGET_VIDEO5G_M25)
+#if LINNET_AUDIO_RAMP_ONSET
     fade_remaining=0;
 #endif
     for(uint32_t i=0;i<CHUNK;++i)native(silence)[i]=0;
@@ -363,9 +384,8 @@ static bool start_output(bool media)
     }
     uint32_t ready=ln_time_us()+1000u;
     while((int32_t)(ln_time_us()-ready)<0)if(!startup_wait(began,timeout))goto failed;
-#if defined(LINNET_TARGET_VIDEO5G_M25)
-    /* WM8758 documents a soft ramp but no maximum ramp time. Release it on
-     * zero data, then make the PCM onset itself continuous at the next IRQ. */
+#if LINNET_AUDIO_RAMP_ONSET
+    /* Release digital mute on zeros and ramp the first media samples. */
     digital_muted=false;
 #if defined(LINNET_HEADPHONE_CLICK_STANDBY) && defined(LINNET_IMAGE_OS)
     bool unmuted=media?ln_codec_digital_mute(codec,false):ln_wm8758_unmute_clicks(codec);
@@ -379,7 +399,7 @@ static bool start_output(bool media)
 #endif
     warming=false;
     while(!start_armed)if(!startup_wait(began,timeout))goto failed;
-#if !defined(LINNET_TARGET_VIDEO5G_M25)
+#if !LINNET_AUDIO_RAMP_ONSET
     if(!draining){
         digital_muted=false;
         if(!ln_codec_digital_mute(codec,false)){fault(3);goto failed;}

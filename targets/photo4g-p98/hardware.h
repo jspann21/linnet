@@ -20,3 +20,5 @@
 /* The validated catalog header shares the artwork reservation, outside the
  * resident image. It is filled completely before Cover Flow publishes it. */
 #define LINNET_COVERFLOW_HEADER_SECTION ".cover_high"
+
+#define LINNET_ATA_DMA_MODE 1u

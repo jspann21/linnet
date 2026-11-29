@@ -41,6 +41,8 @@ extern int ln_video_lz_decode_block(const uint8_t *,uint32_t,uint8_t *,uint32_t)
 #if LINNET_COVERFLOW_SCANLINE
 /* Reserve three old tile units for the independent playback preview. */
 #define ART_HIGH 466u
+#elif defined(LINNET_COVERFLOW_HIGH_SLOTS)
+#define ART_HIGH LINNET_COVERFLOW_HIGH_SLOTS
 #else
 #define ART_HIGH 469u
 #endif

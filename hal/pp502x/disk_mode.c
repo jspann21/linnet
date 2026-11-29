@@ -11,13 +11,13 @@
  * The filesystem owner must have quiesced before entering this exclusive loop. */
 enum { CBW, SEND, READ_WAIT, RECEIVE, WRITE_WAIT, FLUSH_WAIT, DISCARD, STATUS, STATUS_WAIT, INVALID, READ_RECOVER };
 enum { WRITE_BUFFER_BYTES=LINNET_ATA_MAX_WRITE_SECTORS*512u,
-#if (defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)) || (defined(LINNET_TARGET_PHOTO4G_P98) && !defined(LINNET_IMAGE_OS))
+#if (defined(LINNET_SOC_PP5022) && defined(LINNET_ATA_DMA_MODE) && defined(LINNET_IMAGE_OS)) || (defined(LINNET_TARGET_PHOTO4G_P98) && !defined(LINNET_IMAGE_OS))
        BUFFER_BYTES=WRITE_BUFFER_BYTES
 #else
        BUFFER_BYTES=32768u
 #endif
 };
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_SOC_PP5022) && defined(LINNET_ATA_DMA_MODE) && defined(LINNET_IMAGE_OS)
 /* A 512-byte physical-sector write has no ATA read-modify-write edge,
  * so Disk Mode can give USB and ATA the same uncached DMA buffer. */
 extern uint8_t *ln_pp_ata_disk_mode_buffer(void);
@@ -284,7 +284,7 @@ _Noreturn void ln_pp_disk_mode(const char *serial,uint32_t sector_bytes,bool wri
     if(!drive.initialized || drive.failed || !drive.can_flush || logical_sectors>UINT32_MAX)
         ln_platform_hardware_reset();
     capacity=(uint32_t)logical_sectors;
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_SOC_PP5022) && defined(LINNET_ATA_DMA_MODE) && defined(LINNET_IMAGE_OS)
     struct ln_ata_info media;ln_ata_snapshot(&media);
     bool shared_ata_buffer=media.physical_sector_bytes==512u;
     buffer=shared_ata_buffer?
@@ -293,10 +293,8 @@ _Noreturn void ln_pp_disk_mode(const char *serial,uint32_t sector_bytes,bool wri
 #endif
     write_batch_bytes=drive.media_kind==LN_ATA_MEDIA_ROTATING?
         LINNET_ATA_MAX_SECTORS*512u:WRITE_BUFFER_BYTES;
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
-    if(!shared_ata_buffer && write_batch_bytes>BUFFER_BYTES)
+    if(write_batch_bytes>BUFFER_BYTES)
         write_batch_bytes=BUFFER_BYTES;
-#endif
 #if (defined(LINNET_SOC_PP5022) || defined(LINNET_TARGET_IPOD4G_Q21) || LINNET_TARGET_NUMBER == 98) && defined(LINNET_IMAGE_OS)
     /* USB owns uncached aliases of both DMA source buffers. The CPU may cache
      * its code and private state without hiding ATA data from the controller. */

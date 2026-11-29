@@ -541,12 +541,12 @@ def compile_photos(source, output, *, max_dimension=640, viewport_width=220,
     from PIL import __version__ as pillow_version
     check = checkpoint or (lambda: None)
     check()
-    packed_target = target in ('video5g-m25', 'classic6g-n25')
+    from .photo_grid import GRID_SHAPES, packed_photos
+    packed_target = packed_photos(target)
     source, output = Path(source).resolve(), Path(output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     grid_shape = None
     if target is not None:
-        from .photo_grid import GRID_SHAPES
         if target not in GRID_SHAPES:
             raise ValueError('unsupported native photo grid target')
         grid_shape = GRID_SHAPES[target][1:]

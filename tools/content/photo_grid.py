@@ -10,8 +10,16 @@ import zlib
 
 from .photos import _crc, _title, FAT_PATH, MAX_FILE, MAX_PHOTOS, MAX_ALBUMS, MAX_STRINGS
 
-GRID_SHAPES = {'classic6g-n25': (1238, 56, 56), 'video5g-m25': (25, 50, 38),
-               'photo4g-p98': (98, 40, 30)}
+from tools.studio.targets import TARGETS
+
+GRID_SHAPES = {name: (spec['image_target'], spec['photo_grid']['thumb_width'], spec['photo_grid']['thumb_height'])
+               for name, spec in TARGETS.items() if 'photo_grid' in spec}
+
+
+def packed_photos(target):
+    return TARGETS.get(target, {}).get('photo_grid', {}).get('packed', False)
+
+
 DEVICE_PATH = '/.LINNET/PHOTOS/GRID.PGR'
 
 

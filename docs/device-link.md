@@ -49,7 +49,7 @@ reboot. RAM boot and install require the image's adjacent device-bound build rep
 
 ## Disk Mode and refresh sessions
 
-Native Disk Mode is available on the four current targets. Link is unavailable
+Native Disk Mode is available on all supported targets. Link is unavailable
 while the disk is mounted. Use Media Manager for normal eject, or identify the
 mounted iPod explicitly:
 

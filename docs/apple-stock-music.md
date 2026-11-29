@@ -15,6 +15,7 @@ families using a writable FAT32 volume:
 
 | iPod family | Folders available in Apple OS |
 | --- | --- |
+| iPod nano (1st generation) | Music, Photos |
 | Fourth-generation monochrome | Music |
 | Photo / Color | Music, Photos |
 | Video | Music, Photos, Videos |

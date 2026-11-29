@@ -46,6 +46,14 @@ static bool have_current,have_waiting,active,restored,selecting,persist_failed;
 static bool restore_remap;
 static uint32_t revision,saved_revision,skipped;
 static uint32_t restore_attempts,restore_retry_at,restore_revision;
+enum { EDIT_VOLUME=1u, EDIT_REPEAT=2u, EDIT_SHUFFLE=4u };
+static uint8_t playback_edits;
+/* A preference edit needs publication and redraw, but it does not replace the
+ * queue. Keep a pending queue restore eligible until a transport edit wins. */
+static void preference_changed(void){
+    if(LINNET_MERGE_STARTUP_PREFERENCES && restore_revision==revision)++restore_revision;
+    ++revision;
+}
 static uint8_t resume[LN_COLLECTION_RESUME];
 static uint64_t requested_position;
 static bool headphone_known,headphones,recent_recorded;
@@ -274,7 +282,7 @@ bool ln_music_queue_edit(uint32_t action){
     return accepted;
 }
 void ln_music_init(void){restore_attempts=restore_retry_at=0;restore_revision=revision;volume_retry_pending=false;volume_retry_at=0;
-    sound_pending=false;sound_edits=0;
+    sound_pending=false;sound_edits=0;playback_edits=0;
     ln_player_set_gain_sync(ln_music_volume_sync);
 #if !defined(LINNET_PROFILE_RELEASE)
     budget_steps=budget_max_step_us=budget_photo_windows=budget_urgent_windows=0;
@@ -407,7 +415,7 @@ static void apply_sound(void){
     prefetching=next_ready=next_armed=next_failed=false;
     if(resolver_kind==2)resolver_kind=0;
     ln_music_library_cancel_prefetch();
-    sound_pending=false;++revision;
+    sound_pending=false;preference_changed();
 }
 bool ln_music_sound_adjust(uint32_t row,int32_t direction){
     uint32_t index=ln_music_sound_action(row);
@@ -453,14 +461,14 @@ bool ln_music_sound_adjust(uint32_t row,int32_t direction){
 #if LINNET_EXTENDED_SOUND
     if(index==7){
         if(!ln_audio_lineout(next.lineout))return false;
-        profile=next;sound_edits|=edits;++revision;
+        profile=next;sound_edits|=edits;preference_changed();
 #if LINNET_TARGET_NUMBER==25u
         sound_pending=true;apply_sound();
 #endif
         return true;
     }
 #endif
-    profile=next;sound_edits|=edits;sound_pending=true;++revision;apply_sound();return true;
+    profile=next;sound_edits|=edits;sound_pending=true;preference_changed();apply_sound();return true;
 }
 uint32_t ln_music_deadline(uint32_t now){
 #if defined(LINNET_TARGET_VIDEO5G_M25) && defined(LINNET_IMAGE_OS) && defined(LINNET_VIDEO)
@@ -556,7 +564,8 @@ bool ln_music_option_select(uint32_t index){
         if(index==0)ln_queue_shuffle(&queue,!queue.shuffled);
         else (void)ln_queue_set_repeat(&queue,(queue.repeat+1u)%3u);
         current_cursor=queue.cursor;
-        ++revision;return true;
+        if(LINNET_MERGE_STARTUP_PREFERENCES)playback_edits|=index==0?EDIT_SHUFFLE:EDIT_REPEAT;
+        preference_changed();return true;
     }
     if(!have_current||selecting||have_waiting)return false;
     const struct ln_music_journal_record *record=ln_music_history_get(current.track.id);
@@ -780,7 +789,8 @@ bool ln_music_volume(int32_t steps){
     if(next<-730)next=-730;if(next>profile.max_volume_db_tenths)next=profile.max_volume_db_tenths;
     bool changed=queue.volume_db_tenths!=(int32_t)next;
     /* Zero-step calls also publish a changed sound profile and sync gain. */
-    queue.volume_db_tenths=(int32_t)next;if(changed||!steps)++revision;
+    if(LINNET_MERGE_STARTUP_PREFERENCES && steps)playback_edits|=EDIT_VOLUME;
+    queue.volume_db_tenths=(int32_t)next;if(changed||!steps)preference_changed();
     if(sound_reserve()!=old_reserve)sound_pending=true;
     apply_sound();
     (void)ln_music_volume_sync();
@@ -789,7 +799,7 @@ bool ln_music_volume(int32_t steps){
 /* Shared output gain also runs while video owns the audio sink. */
 bool ln_music_volume_sync(void){
     if(shutting_down)return false;
-    if(queue.volume_db_tenths>profile.max_volume_db_tenths){queue.volume_db_tenths=profile.max_volume_db_tenths;++revision;}
+    if(queue.volume_db_tenths>profile.max_volume_db_tenths){queue.volume_db_tenths=profile.max_volume_db_tenths;preference_changed();}
     struct ln_audio_status audio;ln_audio_snapshot(&audio);
     int32_t target=output_volume();
     if(!audio.initialized){volume_retry_pending=false;volume_retry_at=0;return true;}
@@ -797,7 +807,7 @@ bool ln_music_volume_sync(void){
         uint32_t retry_now=ln_time_us();
         if(!volume_retry_pending||(int32_t)(retry_now-volume_retry_at)>=0){
             if(ln_audio_volume(target)){
-                volume_retry_pending=false;volume_retry_at=0;++revision;return true;
+                volume_retry_pending=false;volume_retry_at=0;preference_changed();return true;
             }else{
                 volume_retry_pending=true;volume_retry_at=ln_time_us()+LN_MUSIC_VOLUME_RETRY_US;
             }
@@ -1074,6 +1084,15 @@ static void music_step(void){
                     for(uint32_t i=0;i<5u;++i)if(sound_edits&(1u<<(8u+i)))saved_profile.eq_db[i]=profile.eq_db[i];
                     profile=saved_profile;(void)ln_audio_lineout(profile.lineout);
                     sound_pending=true;++revision;
+                    if(LINNET_MERGE_STARTUP_PREFERENCES){
+                        if(playback_edits&EDIT_VOLUME)saved->volume_db_tenths=queue.volume_db_tenths;
+                        if(saved->volume_db_tenths>profile.max_volume_db_tenths)saved->volume_db_tenths=profile.max_volume_db_tenths;
+                        if(playback_edits&EDIT_REPEAT)saved->repeat=queue.repeat;
+                        if(playback_edits&EDIT_SHUFFLE)ln_queue_shuffle(saved,queue.shuffled);
+                        queue.volume_db_tenths=saved->volume_db_tenths;
+                        queue.repeat=saved->repeat;
+                        if(!queue.count)queue.shuffled=saved->shuffled;
+                    }
                     if(restore_queue&&have_identity){
                         bool valid=true;
                         if(!same(saved->library_identity,identity))valid=false;
@@ -1082,7 +1101,11 @@ static void music_step(void){
                         else for(uint32_t i=0;i<saved->count;++i)if(saved->tracks[i]>=ln_music_library_count())valid=false;
                         if(valid){queue=*saved;(void)select_current();}
                         else {
-                            queue.volume_db_tenths=saved->volume_db_tenths;queue.repeat=saved->repeat;queue.shuffled=saved->shuffled;
+                            if(!LINNET_MERGE_STARTUP_PREFERENCES){
+                                queue.volume_db_tenths=saved->volume_db_tenths;
+                                queue.repeat=saved->repeat;
+                                queue.shuffled=saved->shuffled;
+                            }
                             (void)ln_music_library_identity(queue.library_identity);
                             if(saved->last_track_id&&ln_music_library_select_id(saved->last_track_id)){
                                 queue.position_samples=saved->position_samples;queue.shuffled=saved->shuffled;

@@ -944,7 +944,13 @@ static void chrome(struct painter*p,struct ln_ui_state*s){
         fill(p,(struct rect){0,UI_Y(154),LINNET_UI_WIDTH,LINNET_UI_HEIGHT-UI_Y(154)},color(LN_UI_PANEL));
         int32_t next=UI_X(10);uint32_t play=ln_ui_playback_status();
         if(play){symbol(p,next,UI_Y(159),play,ink);next+=19;}if(s->headphones){symbol(p,next,UI_Y(159),3,ink);next+=19;}if(s->hold)symbol(p,next,UI_Y(159),4,ink);
+#if LINNET_COMPACT_STATUS_CLOCK
+        int32_t clock_x=min(UI_X(170),(int32_t)LINNET_UI_WIDTH-UI_X(2)-text_width(clock));
+        symbol(p,min(UI_X(155),clock_x-12),UI_Y(159),5,ink);
+        text(p,clock_x,UI_Y(154)+max(0,(UI_Y(22)-(int32_t)ln_ui_font.height)/2),clock,ink);
+#else
         symbol(p,UI_X(155),UI_Y(159),5,ink);fitted_text(p,UI_X(170),UI_Y(154)+max(0,(UI_Y(22)-(int32_t)ln_ui_font.height)/2),clock,ink,UI_X(48));
+#endif
     }
 }
 static uint32_t battery_signature(void){

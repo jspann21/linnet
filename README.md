@@ -6,10 +6,10 @@
 
 # Linnet OS
 
-Linnet is firmware for iPod Photo / Color, iPod Video, iPod classic, and
-fourth-generation monochrome iPods. The project includes a bootloader, kernel,
-on-device interface, Windows Media Manager, USB development tools, and a UI
-simulator.
+Linnet is firmware for iPod Photo / Color, iPod Video, iPod classic,
+first-generation iPod nano, and fourth-generation monochrome iPods. The project
+includes a bootloader, kernel, on-device interface, Windows Media Manager, USB
+development tools, and a UI simulator.
 
 - **Share music with Apple software.** Prepare compatible iTunes-synced music
   for Linnet, and add supported MP3s from `/Music` to the Apple library.
@@ -64,6 +64,7 @@ https://github.com/user-attachments/assets/817822ca-d996-4715-b997-5a7aa66d4191
 
 | iPod family | Firmware ZIP prefix | Features |
 | --- | --- | --- |
+| iPod nano (1st generation) | `linnet-nano1g` | Music, photos, prepared IPVF video, Cover Flow, games |
 | Photo / Color | `linnet-photo4g` | Music, photos, prepared IPVF video, Cover Flow, games |
 | Video | `linnet-video5g` | Music, photos, H.264/MPEG-4 video, Cover Flow, games |
 | Classic 6G, 6.5G and 7G | `linnet-classic6g-7g` | Music, photos, native MP4 video, Cover Flow, games |
@@ -192,7 +193,7 @@ readiness checks, and update behavior.
 
 ## Games
 
-Photo, Video, and Classic support 18 native games: Comet Run, Pulse Path,
+Nano 1G, Photo, Video, and Classic support 18 native games: Comet Run, Pulse Path,
 Solitaire, Sudoku, Brick, Music Quiz, Vortex, Minesweeper, Falling Blocks,
 Reversi, Snake, Word Search, Scrub, Dial Heist, Mixtape, Signal, Clockwork City,
 and Pocket Pinball.
@@ -272,7 +273,7 @@ The same track on iPod Video in six themes:
   </tr>
 </table>
 
-Native simulator captures of all 15 selectable themes. Each preview uses a
+Native simulator captures of 15 selectable themes. Each preview uses a
 supported iPod layout; theme availability and layout vary by model. Select an
 image to view its native size. See the [UI SDK](sdk/README.md) for screen and
 theme definitions.
@@ -388,7 +389,7 @@ those components; `linnet-source.zip` provides the matching project source.
 Packaging prepares the pinned Inno Setup compiler under `out/toolchains/`.
 Output files must not already exist.
 
-The [GitHub workflow](.github/workflows/build.yml) builds eight firmware ZIPs
+The [GitHub workflow](.github/workflows/build.yml) builds ten firmware ZIPs
 and the Windows app on version-tag pushes (`v*`), pull requests, and manual
 runs. Tag builds also create a draft release with downloads, source, and checksums.
 See [builds and releases](docs/releases.md) for the naming and publishing steps.

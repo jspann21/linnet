@@ -19,6 +19,7 @@ testing. Public release assets remain on the repository's Releases page.
 | --- | --- |
 | `LinnetSetup.exe` | Recommended Windows x64 installer: installs Media Manager, adds a Start menu shortcut, and provides an uninstall entry |
 | `linnet-media-windows.zip` | Optional portable Media Manager, including `Linnet Media.exe`, Python, Qt, media preparation helpers, and Apple database helpers |
+| `linnet-nano1g-user.zip` / `linnet-nano1g-dev.zip` | iPod nano (1st generation) firmware |
 | `linnet-photo4g-user.zip` / `linnet-photo4g-dev.zip` | iPod Photo firmware |
 | `linnet-video5g-user.zip` / `linnet-video5g-dev.zip` | iPod Video firmware |
 | `linnet-ipod4g-user.zip` / `linnet-ipod4g-dev.zip` | Monochrome fourth-generation iPod firmware |

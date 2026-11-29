@@ -38,9 +38,9 @@ def simulate(root,output,tape=None,system=None,target=None,all_scenes=False,appl
     spec=target_spec(scenes['target'])
     font_hash=None
     if apple_font is not None:
-        from tools.content.apple_font import BYTES, decode, TARGETS
+        from tools.content.apple_font import BYTES, decode, supported
         font_path=Path(apple_font)
-        if scenes['target'] not in TARGETS or font_path.stat().st_size!=BYTES:
+        if not supported({'target_id': scenes['target']}) or font_path.stat().st_size!=BYTES:
             raise ValueError('Optional Apple font is unsupported for this target or has an invalid size')
         font_data=font_path.read_bytes();decode(font_data)
         (output/'PODIUM.FNT').write_bytes(font_data)

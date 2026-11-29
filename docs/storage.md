@@ -16,12 +16,14 @@ bounds. It does not infer capacity or power behavior from an SD card's size.
 
 | Storage class | Policy |
 | --- | --- |
+| Onboard flash with a fixed supply | Keeps storage powered during idle. |
 | Recognized iFlash adapter | Uses the exact adapter profile and guarded flush/rail-off behavior. |
 | Mechanical drive | Uses reported or explicitly recognized rotation and power capabilities; standby and rail-off remain guarded. |
 | Other SSD/CF | Uses identified capabilities; removes power only through an admitted safe policy. |
 | Unknown adapter | Retains conservative classification and does not inherit another model's power rules. |
 
-Wake restores the board's storage supply, resets, and re-identifies the device.
+After a storage power-off, the driver restores the supply, resets the
+controller, and re-identifies the device.
 Unexpected identity or geometry changes reject access. Idle power work is
 serialized with the block queue and excluded from filesystem transactions.
 Failed write/flush barriers prevent further writes until recovery.

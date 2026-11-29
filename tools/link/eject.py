@@ -303,7 +303,10 @@ def eject(disk_number: int, expected_serial: str,
     if (disk_number < 0 or not isinstance(expected_serial, str) or not expected_serial.strip() or
             (wait_link and (not isinstance(link_serial, str) or not link_serial.strip()))):
         raise ValueError("explicit disk number and nonempty expected serials are required")
-    config = base64.b64encode(json.dumps(dict(number=disk_number,
+    from tools.studio.targets import TARGETS
+    storage_names = [spec["native_storage"]["friendly_name"]
+                     for spec in TARGETS.values() if "native_storage" in spec]
+    config = base64.b64encode(json.dumps(dict(number=disk_number, names=storage_names,
         serial=expected_serial.strip(), recovery=recovery)).encode()).decode()
     script = r'''
 $ErrorActionPreference = 'Stop'
@@ -312,7 +315,7 @@ try {
 $cfg = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('CONFIG')) | ConvertFrom-Json
 $disk = Get-Disk -Number $cfg.number -ErrorAction Stop
 if ($disk.SerialNumber.Trim() -cne $cfg.serial -or [string]$disk.BusType -ne 'USB' -or
-    $disk.FriendlyName -notmatch 'iPod' -or $disk.IsBoot -or $disk.IsSystem) {
+    ($disk.FriendlyName -notmatch 'iPod' -and $disk.FriendlyName -notin $cfg.names) -or $disk.IsBoot -or $disk.IsSystem) {
     throw 'Disk identity rejected: require expected serial, USB iPod, and non-system disk'
 }
 $parts = @(Get-Partition -DiskNumber $disk.Number | Where-Object { $_.DriveLetter })

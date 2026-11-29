@@ -305,7 +305,11 @@ def identify_disk(number, manifest):
     observed = (disk.get("Number"), str(disk.get("SerialNumber", "")).strip(),
                 int(disk.get("Size", 0)), int(disk.get("LogicalSectorSize", 0)))
     expected = (number, manifest["expected_storage_serial"], manifest["expected_device_bytes"], manifest.get("sector_bytes", SECTOR))
-    if (observed != expected or "ipod" not in str(disk.get("FriendlyName", "")).casefold() or
+    friendly = str(disk.get("FriendlyName", "")).casefold()
+    native_name = TARGETS.get(manifest.get("target_id"), {}).get("native_storage", {}).get("friendly_name")
+    native_match = (native_name and friendly == native_name.casefold() and
+                    manifest["expected_storage_serial"] == manifest.get("expected_linnet_usb_serial"))
+    if (observed != expected or ("ipod" not in friendly and not native_match) or
             disk.get("IsBoot") or disk.get("IsSystem") or disk.get("BusType") not in (7, "USB")):
         raise RuntimeError("selected disk differs from the reviewed iPod")
     return disk

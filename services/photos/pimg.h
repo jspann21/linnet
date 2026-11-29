@@ -6,7 +6,7 @@
 #define LN_PIMG_PACK_COUNT 32u
 #define LN_PIMG_PACK_LIMIT (1u<<27u)
 struct ln_pimg_header {uint32_t size,albums,photos,levels,tiles,album_at,photo_at,level_at,tile_at,string_at,string_bytes,metadata_crc,data_at,identity;
-#if LINNET_TARGET_NUMBER!=98u
+#if LINNET_PHOTO_PACKED_TILES
     const uint8_t *packs;
 #endif
 };

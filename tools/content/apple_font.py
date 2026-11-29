@@ -30,7 +30,6 @@ ALPHA_BYTES = 7678
 GLYPHS_AT, ALPHA_AT = 128, 888
 BYTES = ALPHA_AT + ALPHA_BYTES + 4
 DEVICE_NAME = 'PODIUM.FNT'
-TARGETS = ('photo4g-p98', 'video5g-m25', 'classic6g-n25')
 PACKAGE_DIRECTORIES = ('config', 'targets', 'hal', 'services', 'ui', 'assets', 'themes', 'sdk/assets')
 
 
@@ -180,7 +179,10 @@ def download(progress=lambda _message: None, cancelled=lambda: False):
 
 
 def supported(identity):
-    return bool(identity and identity.get('target_id') in TARGETS)
+    from tools.studio.targets import TARGETS
+    spec = TARGETS.get(identity.get('target_id')) if identity else None
+    return bool(spec and spec.get('build_enabled', True) and
+                spec['lcd_format'] in ('rgb565', 'rgb565-swapped'))
 
 
 def _device_path(identity):

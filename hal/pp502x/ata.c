@@ -31,13 +31,9 @@ static uint8_t edge_buffer[4096] __attribute__((aligned(32)));
 static uint64_t previous_capacity;
 static uint8_t flush_command;
 static uint8_t pio_mode;
-#if (defined(LINNET_SOC_PP5022) || LINNET_TARGET_NUMBER == 98) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_ATA_DMA_MODE) && defined(LINNET_IMAGE_OS)
 #define ATA_READ_DMA 1
-#if LINNET_TARGET_NUMBER == 98
-#define ATA_DMA_MODE 1u
-#else
-#define ATA_DMA_MODE 2u
-#endif
+#define ATA_DMA_MODE LINNET_ATA_DMA_MODE
 #define IDE_CFG R32(0xc3000028u)
 #define IDE_DMA_CONTROL R32(0xc3000400u)
 #if defined(LINNET_SOC_PP5022)
@@ -177,7 +173,11 @@ static void fail(uint32_t status) {
     uint32_t failed_at=ln_time_us();ATA_RECORD(4, failed_at-init_started);
     perf_end(failed_at);
 #endif
-    info.last_status=COMMAND;info.last_error=ERROR;
+    /* Failed controller admission can leave its register clock gated. */
+#if LINNET_ATA_BOARD_PIO
+    if(phase!=POWER)
+#endif
+    {info.last_status=COMMAND;info.last_error=ERROR;}
     if(status==LN_ATA_TIMEOUT)++info.timeouts;else ++info.errors;
     if(!info.initializing){result=(struct ln_ata_result){status,done};result_ready=true;}
     info.initializing=info.initialized=info.busy=0;info.failed=1;phase=OFF;
@@ -263,6 +263,9 @@ static bool identify_valid(void) {
     info.can_flush=((identify[83]&0xc000u)==0x4000u&&(identify[83]&0x3000u))||
         (identify[80]!=0xffffu&&(identify[80]&0x7fe0u));
     if(iflash&&info.can_flush)info.can_power_off=1;
+#if LINNET_ATA_ALWAYS_POWERED
+    info.can_power_off=0;
+#endif
     flush_command=(info.lba48&&(identify[83]&0x2000u))?0xeau:0xe7u;
     info.capabilities=(info.lba48?1u:0u)|(info.can_flush?2u:0u)|(info.standby_supported?4u:0u)|(info.apm_supported?8u:0u)|(info.write_cache_enabled?16u:0u);
     ATA_RECORD(21, 0);
@@ -288,8 +291,13 @@ static void reset_begin(uint32_t now) {
     ln_target_ata_power(true);
     info.powered=1;
 }
-static void controller_setup(void) {
+static bool controller_setup(void) {
+#if LINNET_ATA_BOARD_PIO
+    return ln_target_ata_prepare_pio();
+#else
 #include "third_party/rockbox_hw/pp502x_ata_setup.inc"
+    return true;
+#endif
 }
 void ln_ata_init(uint32_t now) {
 #if ATA_READ_DMA
@@ -407,7 +415,10 @@ void ln_ata_step(uint32_t now) {
     if(phase==OFF||phase==IDLE)return;
     if((int32_t)(now-deadline)>=0){fail(LN_ATA_TIMEOUT);return;}
     if((int32_t)(now-not_before)<0)return;
-    if(phase==POWER){controller_setup();CONTROL=6u;not_before=now+5u;phase=RESET_ASSERT;return;}
+    if(phase==POWER){
+        if(!controller_setup()){fail(LN_ATA_UNSUPPORTED);return;}
+        CONTROL=6u;not_before=now+5u;phase=RESET_ASSERT;return;
+    }
     if(phase==RESET_ASSERT){CONTROL=2u;not_before=now+2000u;phase=RESET_SETTLE;return;}
     if(phase==RESET_SETTLE){SELECT=0xa0u;settle();phase=INIT_READY;return;}
 #if ATA_READ_DMA
@@ -465,7 +476,9 @@ void ln_ata_step(uint32_t now) {
         if(status&8u)return;
         if(!identify_valid()){fail(LN_ATA_UNSUPPORTED);return;}
         pio_mode=0;
+#if !LINNET_ATA_BOARD_PIO
         if(identify[53]&2u){if(identify[64]&2u)pio_mode=4u;else if(identify[64]&1u)pio_mode=3u;}
+#endif
         static const uint32_t timings[5]={0xc293u,0x43a2u,0x11a1u,0x7232u,0x3131u};
         R32(0xc3000000u)=timings[pio_mode];ATA_RECORD(22, pio_mode);
         ERROR=3u;COUNT=(uint8_t)(8u+pio_mode);command(0xefu);phase=MODE_DONE;return;

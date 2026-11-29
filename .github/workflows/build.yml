@@ -52,6 +52,7 @@ jobs:
       - name: Build and verify all firmware bundles
         run: |
           $targets = [ordered]@{
+            'nano1g-a1137' = 'nano1g'
             'photo4g-p98' = 'photo4g'
             'video5g-m25' = 'video5g'
             'ipod4g-q21' = 'ipod4g'

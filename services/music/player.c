@@ -231,7 +231,9 @@ uint8_t *ln_player_art_memory(uint32_t *bytes){
     if(!bytes)return 0;
     struct ln_ata_state disk;ln_ata_state_snapshot(&disk);
     if(!disk.initialized||disk.media_kind!=LN_ATA_MEDIA_SOLID_STATE)return 0;
+#if defined(LINNET_EXTENDED_RAM)
     uint32_t extra_bytes;if(ln_platform_extended_memory(&extra_bytes))return 0;
+#endif
     /* Only rotating media enables these compressed windows. Preserve any
      * already admitted cache owner if classification ever changes. */
     for(uint32_t i=0;i<2u;i++)if(slots[i].cache_enabled||slots[i].cache_pending)return 0;
