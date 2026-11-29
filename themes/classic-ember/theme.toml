@@ -1,7 +1,7 @@
 [theme]
 id = "linnet.theme.classic-ember"
 name = "Classic Ember"
-targets = ["nano1g-a1137", "classic6g-n25"]
+targets = ["nano1g-a1137", "photo4g-p98", "video5g-m25", "classic6g-n25"]
 style = "standard"
 layout = "graphite"
 font = "../../sdk/assets/font-sans14.json"
