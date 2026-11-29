@@ -43,6 +43,10 @@ def register_device(commands):
     wait.add_argument('--serial', required=True)
     wait.add_argument('--image', type=Path)
     _readiness_arguments(wait)
+    observations = device.add_parser('bringup-report', help='Capture live hardware state and framebuffer over Link')
+    observations.add_argument('--serial', required=True)
+    observations.set_defaults(port=None)
+    observations.add_argument('--output', type=Path, required=True)
     screenshot = device.add_parser('screenshot', help='Save a CRC-verified native framebuffer as PNG')
     _link_arguments(screenshot)
     screenshot.add_argument('--output', type=Path, required=True)
@@ -139,6 +143,8 @@ def register_device(commands):
     ram.add_argument("--image", type=Path, required=True)
     _link_arguments(ram)
     ram.add_argument('--wait', action='store_true', help='Verify the running image and new boot generation after acceptance')
+    ram.add_argument('--observe', type=Path, metavar='DIR',
+                     help='Wait for the exact RAM image, then save its bring-up report and framebuffer')
     _readiness_arguments(ram)
     sram = device.add_parser("sram-bootstrap", help="Build and load the Classic's temporary Linnet Link monitor")
     sram_actions = sram.add_subparsers(dest="sram_action", required=True)
@@ -316,6 +322,8 @@ def run_device(args, emit):
         if args.port or args.serial:
             from tools.link.campaign import connect
             if args.action == 'boot':
+                if args.observe:
+                    args.wait = True
                 if args.library and not args.wait:
                     raise ValueError('--library requires --wait for RAM boot')
                 if not 0 < args.timeout <= 600:
@@ -354,6 +362,9 @@ def run_device(args, emit):
                     if args.button and args.button != 'release':
                         events.append((2,0))
                     emit(dict(identity=identity,**send_input(session,identity,events)))
+                elif args.action == 'bringup-report':
+                    from tools.link.bringup import collect
+                    emit(collect(session, identity, connected_device['serial_number'], args.output))
                 elif args.action == 'screenshot':
                     from tools.link.platform import png
                     descriptor,pixels=session.capture_screen(identity['generation'])
@@ -410,6 +421,14 @@ def run_device(args, emit):
                                 generation=(identity['generation']+1)&0xffffffff, library=args.library, timeout=args.timeout)
                         except (ValueError,RuntimeError,OSError) as exc:
                             raise RuntimeError(f'RAM boot was accepted but verification failed: {exc}; inspect state before another boot') from exc
+                    if args.observe:
+                        from tools.link.bringup import collect
+                        serial = connected_device['serial_number']
+                        session, _, observed = connect(serial_number=serial)
+                        expected = result['verification']['identity']
+                        if any(observed[k] != expected[k] for k in ('target_id', 'build_id', 'image_sha256', 'generation', 'image_kind')):
+                            raise RuntimeError('RAM image changed before bring-up observation')
+                        result['observations'] = collect(session, observed, serial, args.observe)
                     emit(result)
             finally:
                 if session is not None:

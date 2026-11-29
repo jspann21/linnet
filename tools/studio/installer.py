@@ -519,7 +519,7 @@ def assess(identity, *, _validated_identity=False):
         others.insert(0, "Rockbox")
     native = not external_rockbox and identity.get("native_target_id") == target_id and (
         install_spec["boot_layout"] == "s5l-nor" or
-        install_spec["boot_layout"] == "ipod-directory" and linnet["state"] == "installed")
+        install_spec["enabled"] and install_spec["boot_layout"] == "ipod-directory" and linnet["state"] == "installed")
     classic_pending = None
     classic_conflict = False
     if install_spec['boot_layout'] == 's5l-nor':

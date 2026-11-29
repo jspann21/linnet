@@ -3,6 +3,7 @@
 #include "linnet_target.h"
 #include "services/music/menu.h"
 #include "services/display/clock.h"
+#include "services/display/battery_capacity.h"
 #include "services/display/preferences.h"
 #include "services/games/games.h"
 #include <stdio.h>
@@ -15,6 +16,7 @@ extern bool ln_game_preview_ready(void);
 #endif
 static uint32_t sample_battery=80u,sample_clock=9u*3600u+41u*60u,sample_playback,sample_modes;
 static bool sample_art,sample_more;
+static uint32_t sample_capacity=LINNET_BATTERY_CAPACITY_MAH;
 static bool sample_video_frame;
 static uint16_t sample_video_pixels[LINNET_UI_WIDTH*LINNET_UI_HEIGHT];
 static const struct ln_ui_asset sample_video_asset={LINNET_UI_WIDTH,LINNET_UI_HEIGHT,sample_video_pixels};
@@ -125,6 +127,11 @@ const char *ln_ui_dynamic_text(const struct ln_ui_node*n,uint32_t item,const cha
         return action<13u?labels[action]:fallback;
     }
     if(item!=UINT32_MAX){
+        if(!strcmp(n->text,"Battery capacity")){
+            static char label[24];
+            snprintf(label,sizeof label,"Capacity: %u mAh",(unsigned)sample_capacity);
+            return label;
+        }
         static const char *const sound[]={"EQ: Off","ReplayGain: Off","Crossfeed: Off","Balance: Center","Channels: Stereo","Preamp: 0 dB","Volume limit: 0 dB","Bass 100 Hz: 0 dB","Treble 8 kHz: 0 dB"};
         static const char *const extended_sound[]={"EQ: Off","Sound Check: Off","Crossfeed: Off","Balance: Center","Channels: Stereo","Preamp: 0 dB","Volume limit: 0 dB","Dock line out: Off","Bass 100 Hz: 0 dB","Low 250 Hz: 0 dB","Mid 1 kHz: 0 dB","High 4 kHz: 0 dB","Treble 8 kHz: 0 dB"};
         static const char *const photos[]={"Wheel: zoom","Wheel: pan left/right","Wheel: pan up/down","Rotate clockwise","Start slideshow","Fit image","Back to photo"};
@@ -232,6 +239,9 @@ static void menu_input(struct ln_ui_state *s,uint32_t kind,int32_t value){
                 else {sample_sound_first=ln_ui_first_visible(s);sample_sound_parent=s->selected;sample_sound_view=action==LN_SOUND_CUSTOM_EQ?LN_SOUND_EQ:LN_SOUND_ADVANCED;s->selected=0;s->first_visible[s->scene]=0;}
                 handled=true;
             }
+        }
+        else if((pressed&(16u|4u|8u))&&!strcmp(id,"linnet.system.battery")){
+            sample_capacity=ln_battery_capacity_next(sample_capacity,(pressed&8u)?-1:1);handled=true;
         }
         else if((pressed&16u)&&!strcmp(id,"linnet.system.shutdown")&&s->selected==2u){(void)ln_ui_show(s,"linnet.system.battery");handled=true;}
     }

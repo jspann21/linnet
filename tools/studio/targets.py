@@ -39,6 +39,8 @@ CAPABILITY_DEFAULTS = MappingProxyType({
     'games': False,
 })
 TARGET_DEFAULTS = MappingProxyType({
+    'battery_capacity_mah': 1200,
+    'battery_capacity_step_mah': 50,
     'audio_codec': 'wm8975',
     'idle_clock_hz': 0,
     'active_clock_hz': 80000000,
@@ -517,6 +519,8 @@ def presentation_defines(spec):
     spec = resolve_target(spec)
     policy = spec.get('presentation_policy', {})
     return {
+        'LINNET_BATTERY_CAPACITY_MAH': f'{spec["battery_capacity_mah"]}u',
+        'LINNET_BATTERY_CAPACITY_STEP_MAH': f'{spec["battery_capacity_step_mah"]}u',
         spec['target_define']: 1,
         'LINNET_UI_WIDTH': f'{spec["lcd_width"]}u',
         'LINNET_UI_HEIGHT': f'{spec["lcd_height"]}u',

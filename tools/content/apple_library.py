@@ -125,7 +125,7 @@ def _check_pending(files):
         if kind == 'play counts' and 0 < size < 96:
             raise ValueError('The pending Apple Play Counts file is truncated; repair it before updating.')
         if kind == 'itunesstats' and size:
-            # This is the Shuffle format. None of our four supported families
+            # This is the Shuffle format. None of the supported families
             # uses it, and libgpod's later-format reader repeats its first row.
             raise ValueError('Shuffle playback history is not supported on this iPod family.')
     names = {Path(name).name.casefold() for name in files

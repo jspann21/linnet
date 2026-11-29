@@ -25,13 +25,16 @@ Prefix the following commands with `python linnet device`:
 | Operation | Command | Result |
 | --- | --- | --- |
 | Temporary image | `boot --serial DEVICE_SERIAL --image path/to/os.los --wait --library` | Runs in RAM; verifies the exact image, new boot generation, OS health and music library readiness. |
+| Hardware report | `bringup-report --serial DEVICE_SERIAL --output DIR` | Saves hardware and media state, the running image identity, and a framebuffer PNG from one boot generation. |
 | Persistent update | `install --port PORT --image path/to/os.los` | Publishes an A/B candidate; requires stopped media and prepared storage. Does not reboot. |
 | Boot installed OS | `reboot --port PORT --mode persistent` | OS saves state, stops media, drains storage, and reboots. |
 | Restart RAM image | `reboot --port PORT --mode os` | Restarts the retained RAM candidate. |
 | Recovery Boot | `reboot --port PORT --mode boot` | Enters recovery when available. |
 | Native Disk Mode | `reboot --port PORT --mode disk` | Enters USB mass storage; rejected while storage is busy. On-device Sync saves and stops first. |
 
-Without `--wait`, boot reports acceptance. After any other transition, verify with:
+Add `--observe DIR` to the RAM boot command to save a hardware report after
+the new image starts. Without `--wait` or `--observe`, boot returns as soon as
+the device accepts the image. To check readiness separately, run:
 
 ```console
 python linnet device wait-ready --serial DEVICE_SERIAL --image path/to/os.los --library --timeout 60

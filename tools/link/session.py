@@ -336,11 +336,20 @@ class Session:
                  'flags', 'battery_percent', 'sleeping')
         return dict(zip(names, struct.unpack('<12I', payload)))
 
-    def input_state(self) -> dict:
+    def input_state(self, *, platform_diagnostics=False) -> dict:
         payload = self.request(Command.INPUT_STATE)
         if len(payload) != 64:
             raise ProtocolError('invalid input state size')
         words = struct.unpack('<16I', payload)
+        if platform_diagnostics and words[0] == int.from_bytes(b'INP1', 'little'):
+            names = ('polls', 'ready_reads', 'packets', 'invalid_packets', 'last_status',
+                     'last_packet', 'last_wheel', 'device_enable', 'device_reset', 'device_init',
+                     'wheel_control', 'wheel_status', 'wheel_register_120',
+                     'interrupt_enable', 'interrupt_status')
+            state = dict(zip(names, words[1:], strict=True))
+            if state['last_wheel'] == 0xffffffff:
+                state['last_wheel'] = None
+            return dict(format='pp502x', remote=None, **state)
         result = dict(ready=bool(words[0]), last_packet=words[1], events=words[2],
                       handshakes=words[3], wheel_registers=list(words[4:8]),
                       seen_buttons=words[8], wheel_travel=words[9], remote=None)

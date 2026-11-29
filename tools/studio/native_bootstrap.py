@@ -297,7 +297,7 @@ def identify_disk(number, manifest):
     if os.name != "nt" or type(number) is not int or not 0 <= number <= 1024:
         raise RuntimeError("raw apply requires an explicit Windows disk number")
     script = (f"$d=Get-Disk -Number {number} -ErrorAction Stop; "
-              "$d | Select-Object Number,FriendlyName,SerialNumber,Size,BusType,LogicalSectorSize | ConvertTo-Json -Compress")
+              "$d | Select-Object Number,FriendlyName,SerialNumber,Size,BusType,LogicalSectorSize,IsBoot,IsSystem | ConvertTo-Json -Compress")
     result = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
                             text=True, capture_output=True, timeout=15, check=True,
                             creationflags=subprocess.CREATE_NO_WINDOW)
@@ -305,7 +305,8 @@ def identify_disk(number, manifest):
     observed = (disk.get("Number"), str(disk.get("SerialNumber", "")).strip(),
                 int(disk.get("Size", 0)), int(disk.get("LogicalSectorSize", 0)))
     expected = (number, manifest["expected_storage_serial"], manifest["expected_device_bytes"], manifest.get("sector_bytes", SECTOR))
-    if observed != expected or "ipod" not in str(disk.get("FriendlyName", "")).casefold() or disk.get("BusType") not in (7, "USB"):
+    if (observed != expected or "ipod" not in str(disk.get("FriendlyName", "")).casefold() or
+            disk.get("IsBoot") or disk.get("IsSystem") or disk.get("BusType") not in (7, "USB")):
         raise RuntimeError("selected disk differs from the reviewed iPod")
     return disk
 
