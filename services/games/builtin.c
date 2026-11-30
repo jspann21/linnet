@@ -12,20 +12,13 @@
 #if defined(LINNET_STORAGE) && !defined(LN_GAME_PACKAGE_ID)
 #include "services/display/settings.h"
 #endif
-/* Shared games draw in their authored coordinate space. The compact
- * presentation samples the completed scene into the native canvas. */
-#if LINNET_GAME_SCALE_PHOTO220
-#define GAME_DRAW_WIDTH 220u
-#define GAME_DRAW_HEIGHT 176u
-#else
 #define GAME_DRAW_WIDTH LINNET_UI_WIDTH
 #define GAME_DRAW_HEIGHT LINNET_UI_HEIGHT
-#endif
 #if LINNET_GAME_PRESENTATION_PHOTO220
 #include "services/games/presentations/photo220/solitaire_courts.h"
 #elif LINNET_GAME_PRESENTATION_COLOR320
 #include "services/games/presentations/color320/solitaire_courts.h"
-#else
+#elif !LINNET_GAME_PRESENTATION_COMPACT176
 #error Games require a supported presentation profile
 #endif
 
@@ -511,7 +504,9 @@ static __attribute__((noinline)) void box(const struct ln_ui_canvas_context *c,i
     for(int32_t yy=top;yy<bottom;++yy)for(int32_t xx=left;xx<right;++xx)c->pixels[yy*GAME_DRAW_WIDTH+xx]=ink;
 }
 #include "services/games/drawing.h"
+#if !LINNET_GAME_PRESENTATION_COMPACT176
 #include "services/games/presentations/games_scrub.h"
+#endif
 #if LINNET_GAME_PRESENTATION_COLOR320
 #include "services/games/presentations/collection_ui.h"
 #endif
@@ -519,33 +514,10 @@ static __attribute__((noinline)) void box(const struct ln_ui_canvas_context *c,i
 #include "services/games/presentations/photo220/games_graphics.h"
 void ln_games_draw(const struct ln_ui_canvas_context *canvas)
 {
-#if LINNET_GAME_SCALE_PHOTO220
-    static uint16_t artwork[GAME_DRAW_WIDTH * GAME_DRAW_HEIGHT];
-    struct ln_ui_canvas_context logical = *canvas;
-    logical.pixels = artwork;
-    logical.x = logical.y = logical.clip_x = logical.clip_y = 0;
-    logical.w = logical.clip_w = GAME_DRAW_WIDTH;
-    logical.h = logical.clip_h = GAME_DRAW_HEIGHT;
-    draw_photo_games(&logical);
-    int32_t left = canvas->clip_x > canvas->x ? canvas->clip_x : canvas->x;
-    int32_t top = canvas->clip_y > canvas->y ? canvas->clip_y : canvas->y;
-    int32_t right = canvas->clip_x + canvas->clip_w;
-    int32_t bottom = canvas->clip_y + canvas->clip_h;
-    if (right > canvas->x + canvas->w) right = canvas->x + canvas->w;
-    if (bottom > canvas->y + canvas->h) bottom = canvas->y + canvas->h;
-    if (left < 0) left = 0;
-    if (top < 0) top = 0;
-    if (right > (int32_t)LINNET_UI_WIDTH) right = LINNET_UI_WIDTH;
-    if (bottom > (int32_t)LINNET_UI_HEIGHT) bottom = LINNET_UI_HEIGHT;
-    for (int32_t y = top; y < bottom; ++y) {
-        const uint16_t *row = artwork + (y * GAME_DRAW_HEIGHT / LINNET_UI_HEIGHT) * GAME_DRAW_WIDTH;
-        for (int32_t x = left; x < right; ++x)
-            canvas->pixels[y * LINNET_UI_WIDTH + x] = row[x * GAME_DRAW_WIDTH / LINNET_UI_WIDTH];
-    }
-#else
     draw_photo_games(canvas);
-#endif
 }
+#elif LINNET_GAME_PRESENTATION_COMPACT176
+#include "services/games/presentations/compact176/games.h"
 #elif LINNET_GAME_PRESENTATION_COLOR320
 #include "services/games/presentations/color320/games_arcade.h"
 static void sol_glyph(const struct ln_ui_canvas_context *c,int32_t x,int32_t y,char ch,uint16_t ink){
