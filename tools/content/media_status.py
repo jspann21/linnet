@@ -431,10 +431,14 @@ def plan(identity, pending, selected, videos, *, current_inventory=None,
         skipped['Music'].add(source.relative_to(root).as_posix().casefold())
     for _, destination in reused_audio:
         skipped['Music'].discard(destination.relative_to(root).as_posix().casefold())
-    if device_conversions and current_inventory is not None:
-        current_inventory = {**current_inventory, **media.scan(
-            root, tuple(kind for kind in selected if kind != 'Videos'), skipped=skipped,
-            checkpoint=check)}
+    # Limits, reconciliation and space estimates use the same counts. Recount
+    # Notes for its device limit even when the desktop supplied a prior scan.
+    refresh_kinds = (tuple(kind for kind in selected if kind != 'Videos')
+                     if current_inventory is None or device_conversions else
+                     tuple(kind for kind in selected if kind == 'Notes'))
+    current_inventory = dict(current_inventory or {})
+    if refresh_kinds:
+        current_inventory.update(scan_sources(root, refresh_kinds, skipped=skipped, checkpoint=check))
     audio_conversions = sum('converted_bytes' in item for item in copies)
     audio_unplayable = sum('compatibility_issue' in item and 'converted_bytes' not in item for item in copies)
     audio_issues = [dict(source=item['source'], reason=item['compatibility_issue']) for item in copies
@@ -469,8 +473,7 @@ def plan(identity, pending, selected, videos, *, current_inventory=None,
                            if action['kind'] == 'Notes' and
                            Path(action['destination']).relative_to(root).as_posix().casefold()
                            not in skipped['Notes']}
-        total = scan_sources(root, ('Notes',), skipped=skipped,
-                             checkpoint=check)['Notes']['count'] + sum(
+        total = current_inventory['Notes']['count'] + sum(
             p['kind'] == 'Notes' and Path(p['source']).suffix.lower() in media.extensions('Notes')
             and p['destination'].casefold() not in replacing_notes for p in copies)
         if total > 256:

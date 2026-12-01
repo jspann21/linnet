@@ -187,7 +187,7 @@ def _pending_outcomes(pending, selected, plan, videos, steps, errors, planned):
         else:
             finished = kind in selected and planned and (kind, source) not in unfinished
         matching_error = _source_error(kind, name, errors)
-        outcomes.append(dict(kind=kind, source=name,
+        outcomes.append(dict(kind=kind, source=os.fspath(name),
                              status='completed' if finished else 'unfinished',
                              reason='' if finished else (matching_error or {}).get('message', 'Source did not finish.')))
     return outcomes
@@ -460,6 +460,21 @@ def _run(identity, selected, pending=(), *, progress=lambda message: None, cance
             _check_database_stamp(apple_database, apple_stamp)
             next_apple_check = time.monotonic() + 0.25
 
+    # Walking an inventory checks Stop at every entry. Sample the Windows
+    # volume identity during the walk and verify it before using the result.
+    next_read_guard = 0.0
+    def read_checkpoint():
+        nonlocal next_read_guard
+        if cancelled() or time.monotonic() >= next_read_guard:
+            checkpoint()
+            next_read_guard = time.monotonic() + 0.05
+
+    def scan_folders(kinds, **options):
+        checkpoint()
+        result = scan(root, kinds, checkpoint=read_checkpoint, **options)
+        checkpoint()
+        return result
+
     def record():
         _save(receipt, report)
 
@@ -472,6 +487,9 @@ def _run(identity, selected, pending=(), *, progress=lambda message: None, cance
         if apple_database.is_file():
             info = apple_database.stat()
             apple_stamp = (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
+            if 'Music' in selected:
+                from .retail_media import check_tracks_access
+                check_tracks_access(root)
         if video_selection is not None:
             video_selection = [value for value in video_selection
                                if Path(value).resolve().relative_to(root).as_posix().casefold()
@@ -500,8 +518,8 @@ def _run(identity, selected, pending=(), *, progress=lambda message: None, cance
             raise ValueError('Audio conversion needs FFmpeg on the computer.')
         planned = True
         source_kinds = tuple(kind for kind in selected if kind != "Videos")
-        current_inventory = (scan(root, source_kinds, skipped=projected_skipped,
-                                  checkpoint=checkpoint) if source_kinds else {})
+        current_inventory = (scan_folders(source_kinds, skipped=projected_skipped,
+                                          fingerprint_kinds=()) if source_kinds else {})
         reconciliation = reconciliation_actions(identity, selected, plan,
             replacements=replacements, current_inventory=current_inventory,
             skipped=projected_skipped, checkpoint=checkpoint)
@@ -641,9 +659,8 @@ def _run(identity, selected, pending=(), *, progress=lambda message: None, cance
         if "Photos" in selected:
             from .retail_media import images
             retail_photos = images(root)
-        inventory = scan(root, selected, skipped=skipped, retail_photos=retail_photos,
-                         fingerprint_kinds=(kind for kind in selected if kind != "Videos"),
-                         checkpoint=checkpoint)
+        inventory = (scan_folders(source_kinds, skipped=skipped, retail_photos=retail_photos)
+                     if source_kinds else {})
         if "Videos" in selected:
             inventory["Videos"] = _video_inventory(videos)
         for kind in KINDS:
@@ -707,8 +724,7 @@ def _run(identity, selected, pending=(), *, progress=lambda message: None, cance
                                                           cache_scope=identity.get('media_cache_volume_scope'))
                 if prepared or renamed:
                     # Renames and seek atoms change the source fingerprint.
-                    item = scan(root, ('Music',), skipped=skipped, fingerprint_kinds=('Music',),
-                                checkpoint=checkpoint)['Music']
+                    item = scan_folders(('Music',), skipped=skipped)['Music']
                     inventory[kind] = item
                     signature = f"{option}:{item['fingerprint']}"
             progress(f"Preparing {kind.lower()} ({item['count']:,} files)…")
@@ -752,7 +768,7 @@ def _run(identity, selected, pending=(), *, progress=lambda message: None, cance
                 checkpoint()
                 # Do not mark a changed source tree up to date.
                 current = (_video_inventory(videos) if kind == "Videos" else
-                           scan(root, (kind,), skipped=skipped, checkpoint=checkpoint)[kind])
+                           scan_folders((kind,), skipped=skipped)[kind])
                 if current["fingerprint"] != item["fingerprint"]:
                     raise ValueError(f"{kind} changed during processing. Scan again before updating.")
                 if kind == 'Photos':
@@ -806,19 +822,12 @@ def _run(identity, selected, pending=(), *, progress=lambda message: None, cance
         _plain(files_dir, root)
         files_dir.mkdir(parents=True, exist_ok=True)
         files_package = data_cache / 'files.fil'
-        next_files_guard = 0.0
-        def files_checkpoint():
-            nonlocal next_files_guard
-            now = time.monotonic()
-            if cancelled() or now >= next_files_guard:
-                checkpoint()
-                next_files_guard = time.monotonic() + 0.05
         files_report = compile_files(root, files_package, data_cache / 'file-previews',
             target=identity['target_id'],
             width=media_profile['photo_width'] if 'Photos' in supported_kinds(identity) else 0,
             height=media_profile['photo_height'] if 'Photos' in supported_kinds(identity) else 0,
             text_columns=20 if media_profile['photo_width'] < 220 else 24,
-            checkpoint=files_checkpoint, progress=progress)
+            checkpoint=read_checkpoint, progress=progress)
         checkpoint()
         emit_stage('Publishing Files', total_stages - 2, can_stop=False)
         files_outputs = [('.LINNET/FILES/INDEX.FIL', files_report['sha256'])]
