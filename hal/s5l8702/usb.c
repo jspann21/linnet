@@ -31,12 +31,12 @@ static uint8_t line_coding[7]={0x00,0xc2,0x01,0,0,0,8};
 static uint8_t serial_string[66];
 static uint16_t packet_size,rx_size,rx_offset,control_size,control_offset,line_state;
 static uint16_t storage_receive_size,rx_transfer_size;
-static uint8_t configuration,control_action;
+static uint8_t configuration,requested_configuration,control_action;
 static uint32_t generation,failure,stop_proof,tx_started,control_started;
 static bool running,tx_active,tx_zlp,rx_active;
 static bool storage_mode,storage_reset;
 static bool control_pending,control_read;
-static bool suspended,configured_power;
+static bool suspended;
 static uint16_t charge_budget;
 static uint32_t previous_trace[32];
 /* Live diagnostics only; retention across a BootROM reset is not guaranteed. */
@@ -110,7 +110,7 @@ static void configure(void){
 }
 static void reset(void){
     ++generation;configuration=0;line_state=0;rx_active=tx_active=tx_zlp=false;rx_size=rx_offset=storage_receive_size=0;
-    configured_power=suspended=false;charge_limit(100);
+    suspended=false;charge_limit(100);
     control_action=0;control_size=control_offset=0;
     control_pending=false;
     storage_reset=false;
@@ -167,8 +167,7 @@ static void setup(void){
         LN_DWC(0x800)=(LN_DWC(0x800)&~0x7f0u)|((uint32_t)value<<4);
         reply_control(0,0,0);return;
     }else if(type==0&&request==9&&value<=1&&!size){
-        if(!value){configured_power=false;charge_limit(100);}
-        configuration=(uint8_t)value;control_action=2;reply_control(0,0,0);return;
+        requested_configuration=(uint8_t)value;control_action=2;reply_control(0,0,0);return;
     }else if(type==0x80&&request==8){reply_control(&configuration,1,size);return;
     }else if((type==0x80||type==0x81||type==0x82)&&request==0){
         control[0]=control[1]=0;
@@ -241,11 +240,15 @@ bool ln_usb_poll(void){
         LN_DWC(0x14)=status&((1u<<11)|(1u<<29));suspended=true;
     }
     if(status&(1u<<13)){packet_size=((LN_DWC(0x808)>>1)&3u)==0?512:64;LN_DWC(0x14)=1u<<13;arm_control();}
-    /* Retire the previous IN completion before SETUP replaces its state.
-     * Reading it after setup() can mistake the preceding status ACK for
-     * completion of the new CDC request and discard its pending OUT data. */
-    uint32_t in=LN_DWC_IN(0,8);LN_DWC_IN(0,8)=in;
+    /* Sample SETUP first so IN includes any status ACK preceding that SETUP.
+     * Retire the ACK before setup() replaces the old CDC transfer state. */
     uint32_t out=LN_DWC_OUT(0,8);LN_DWC_OUT(0,8)=out;
+    uint32_t in=LN_DWC_IN(0,8);LN_DWC_IN(0,8)=in;
+    /* The status ACK commits SET_CONFIGURATION even when the next SETUP
+     * has also arrived. Until then arm_rx must use the old configuration. */
+    if((in&1u)&&control_action==2){
+        configuration=requested_configuration;if(configuration)configure();
+    }
     if(out&9u)(void)ln_arm926_data_invalidate_range(setup_data,sizeof(setup_data));
     if(out&8u)setup();
     if((out&1u) && (out&(1u<<5))) {
@@ -264,7 +267,6 @@ bool ln_usb_poll(void){
     if((in&1u) && !(out&8u)){
         if(control_offset<control_size)send_control_packet();
         else{
-            if(control_action==2){configured_power=configuration!=0;if(configuration)configure();}
             if(!control_read)control_pending=false;
             control_action=0;arm_control_mode(true);
         }
@@ -282,7 +284,7 @@ bool ln_usb_poll(void){
     }
     if(tx_active&&ln_time_us()-tx_started>2000000u)failure=2;
     if(control_pending&&ln_time_us()-control_started>2000000u)failure=3;
-    charge_limit(suspended||failure?0:configured_power?500:100);
+    charge_limit(suspended||failure?0:configuration?500:100);
     arm_rx();return !failure;
 }
 bool ln_usb_connected(void){return running&&configuration&&(storage_mode||(line_state&1))&&!failure;}

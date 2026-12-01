@@ -3,6 +3,10 @@ import sys
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == '--link-readiness':
+        from tools.link.campaign import _readiness_worker
+        _readiness_worker(*sys.argv[2:])
+        return
     if len(sys.argv) > 1 and sys.argv[1] == '--media-read':
         from tools.studio.media_reader import main
         raise SystemExit(main(sys.argv[2:]))

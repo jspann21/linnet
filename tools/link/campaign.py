@@ -2,8 +2,12 @@
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
+import subprocess
+import sys
+import tempfile
 import time
 from tools.inspect.image import inspect, verify_device_report
 from .identity import decode, decode_crash, CAP_UPLOAD, CAP_RAM_BOOT, CAP_CRASH
@@ -69,6 +73,75 @@ def wait_ready(serial_number, *, expected=None, generation=None, library=False, 
     if expected and expected['profile'] == 'release':
         raise ValueError('release images do not expose Linnet Link readiness')
     started = time.monotonic()
+    options = dict(serial_number=serial_number, expected=expected, generation=generation,
+                   library=library, timeout=timeout, started=started)
+    if sys.platform != 'win32':
+        return _poll_ready(**options)
+    # Windows can block indefinitely opening a COM port, setting DTR or closing
+    # its handle. Only the read-only readiness probe runs in the disposable child.
+    from tools.studio.media_reader import _reader_job
+    environment = None
+    if getattr(sys, 'frozen', False):
+        command = [sys.executable, '--link-readiness']
+    else:
+        command = [sys.executable, '-m', 'tools.link.campaign']
+        if sys.prefix != sys.base_prefix:
+            # Like multiprocessing on Windows, bypass the venv redirector so
+            # the supervised PID owns the COM handle and uses the venv packages.
+            command[0] = sys._base_executable
+            environment = dict(os.environ, __PYVENV_LAUNCHER__=sys.executable)
+    with tempfile.TemporaryDirectory(prefix='linnet-ready-', ignore_cleanup_errors=True) as directory:
+        response = Path(directory) / 'readiness.json'
+        process = subprocess.Popen([*command, json.dumps(options), str(response)],
+            cwd=Path(__file__).resolve().parents[2], env=environment, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        try:
+            with _reader_job(process):
+                _save(response, {'last': 'starting Windows USB discovery'})
+                try:
+                    process.wait(timeout=max(0, started + timeout - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    last = json.loads(response.read_text(encoding='utf-8')).get('last') if response.exists() else None
+                    raise TimeoutError(f'OS readiness was not confirmed within {timeout:g} seconds; '
+                                       f'last observation: {last or "starting Windows USB discovery"}') from None
+        finally:
+            if process.poll() is None:
+                process.kill()
+        if process.returncode or not response.is_file():
+            raise RuntimeError(f'Windows USB readiness probe exited without a result (status {process.returncode})')
+        result = json.loads(response.read_text(encoding='utf-8'))
+        if 'error' in result:
+            error = {'ValueError': ValueError, 'TimeoutError': TimeoutError}.get(result['type'], RuntimeError)
+            raise error(result['error'])
+        return result['value']
+
+
+def _readiness_worker(request, output):
+    response = Path(output)
+    options = json.loads(request)
+    # The parent creates the response only after attaching the process to its
+    # kill-on-close job. If the parent exits earlier, leave the port alone.
+    while not response.exists():
+        if time.monotonic() >= options['started'] + options['timeout']:
+            return
+        time.sleep(.01)
+    previous = None
+
+    def observe(message):
+        nonlocal previous
+        if message != previous:
+            _save(response, {'last': message})
+            previous = message
+
+    try:
+        value = _poll_ready(**options, observe=observe)
+    except Exception as error:
+        _save(response, {'last': previous, 'error': str(error), 'type': type(error).__name__})
+    else:
+        _save(response, {'last': previous, 'value': value})
+
+
+def _poll_ready(serial_number, *, expected, generation, library, timeout, started, observe=lambda message: None):
     deadline = started + timeout
     session = None
     last = 'no responding endpoint'
@@ -76,8 +149,10 @@ def wait_ready(serial_number, *, expected=None, generation=None, library=False, 
         while time.monotonic() < deadline:
             try:
                 if session is None:
+                    observe(f'opening Windows USB serial {serial_number} and waiting for HELLO')
                     session, device, _ = connect(serial_number=serial_number,
                         deadline_seconds=min(5, deadline-time.monotonic()))
+                    observe(f'reading OS status from {device["port"]}')
                 session.timeout = min(2, max(.001, deadline-time.monotonic()))
                 identity = decode(session.status())
                 media = None
@@ -88,7 +163,9 @@ def wait_ready(serial_number, *, expected=None, generation=None, library=False, 
                         raise RuntimeError('identity changed while reading library readiness')
             except (ValueError, RuntimeError, OSError) as exc:
                 last = str(exc)
+                observe(last)
                 if session is not None:
+                    observe(f'closing {device["port"]} after {last}')
                     session.close()
                     session = None
             else:
@@ -102,6 +179,7 @@ def wait_ready(serial_number, *, expected=None, generation=None, library=False, 
                     last += f", library phase={media['phase']}, error={media['error']}"
                     if matches and media['error']:
                         raise RuntimeError(f'OS is running but library initialization failed: {last}')
+                observe(last)
                 if (time.monotonic() < deadline and matches and identity['image_kind'] == 'os' and
                         identity['healthy'] and (not library or (media and media['phase'] == 3))):
                     return dict(ready=True, device=device, identity=identity, library=media,
@@ -109,6 +187,7 @@ def wait_ready(serial_number, *, expected=None, generation=None, library=False, 
             time.sleep(min(.1, max(0, deadline-time.monotonic())))
     finally:
         if session is not None:
+            observe(f'closing {device["port"]} after {last}')
             session.close()
     raise TimeoutError(f'OS readiness was not confirmed within {timeout:g} seconds; last observation: {last}')
 
@@ -484,3 +563,7 @@ def cycle(root, image_path, scenario_path, port=None, crash_image=None, progress
         receipt['finished_at'] = datetime.now(timezone.utc).isoformat()
         _save(receipt_path, receipt)
     return receipt
+
+
+if __name__ == '__main__':
+    _readiness_worker(*sys.argv[1:])
