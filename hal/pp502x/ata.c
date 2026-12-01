@@ -13,7 +13,7 @@
 #define SELECT R8(0xc30001f8u)
 #define COMMAND R8(0xc30001fcu)
 #define CONTROL R8(0xc30003f8u)
-enum phase { OFF,POWER,RESET_ASSERT,RESET_SETTLE,INIT_READY,IDENT_DATA,IDENT_DONE,MODE_DONE,IDLE,TRANSFER,FINISH,STANDBY_FLUSH,LBA_PROBE_DONE,APM_DONE,DMA_MODE_DONE,DMA_TRANSFER };
+enum phase { OFF,POWER,RESET_ASSERT,RESET_SETTLE,INIT_READY,IDENT_DATA,IDENT_DONE,MODE_DONE,IDLE,TRANSFER,FINISH,STANDBY_FLUSH,LBA_PROBE_DONE,APM_DONE,DMA_MODE_DONE,DMA_TRANSFER,LOG_DATA,LOG_DONE };
 static enum phase phase;
 static struct ln_ata_info info;
 static struct ln_ata_result result;
@@ -27,7 +27,14 @@ static uint32_t physical_sectors=1,transfer_done,transfer_count,edge_offset,edge
 static uint8_t *transfer_buffer;
 static enum ln_ata_op transfer_operation;
 static bool transfer_edge;
-static uint8_t edge_buffer[4096] __attribute__((aligned(32)));
+static union {uint8_t bytes[4096];uint16_t log[256];} scratch __attribute__((aligned(32)));
+#if defined(LINNET_IMAGE_OS) && !defined(LINNET_TARGET_NANO1G_A1137)
+#define ATA_PROBE_SPINDLE 1
+static enum ln_ata_log_transport log_transport;
+static enum log_step { LOG_DIRECTORY,LOG_PAGES,LOG_ROTATING } log_step;
+static bool log_attempted,log_spindle,log_listed;
+static uint8_t log_remaining;
+#endif
 static uint64_t previous_capacity;
 static uint8_t flush_command;
 static uint8_t pio_mode;
@@ -217,7 +224,7 @@ static bool identify_valid(void) {
     info.quirks=(lba_probe_required?1u:0u)|(compact_flash?4u:0u);
     info.logical_sector_bytes=512u;info.physical_sector_bytes=512u;
     if((identify[106]&0xe000u)==0x6000u)info.physical_sector_bytes=512u<<(identify[106]&15u);
-    if(info.physical_sector_bytes>sizeof(edge_buffer)||
+    if(info.physical_sector_bytes>sizeof(scratch.bytes)||
        ((identify[209]&0xc000u)==0x4000u&&(identify[209]&0x3fffu)))return false;
     physical_sectors=info.physical_sector_bytes>>9;
     ATA_RECORD(21, 3);
@@ -300,6 +307,9 @@ void ln_ata_init(uint32_t now) {
 #if ATA_READ_DMA
     dma_failed=false;
 #endif
+#if ATA_PROBE_SPINDLE
+    log_attempted=false;log_spindle=false;
+#endif
     info=(struct ln_ata_info){0};previous_capacity=0;
     hdd_idle_us=10000000u;recent_standby=false;reset_begin(now);
 }
@@ -309,6 +319,68 @@ void ln_ata_recover(uint32_t now) {
     for(uint32_t i=0;i<21u;++i)previous_serial[i]=info.serial[i];
     for(uint32_t i=0;i<9u;++i)previous_firmware[i]=info.firmware[i];
     reset_begin(now);
+}
+static void init_complete(void){
+#if ATA_PROBE_SPINDLE
+    if(log_spindle&&info.media_kind==LN_ATA_MEDIA_UNKNOWN){
+        info.media_kind=LN_ATA_MEDIA_ROTATING;info.idle_timeout_us=hdd_idle_us;
+    }
+#endif
+    info.initializing=0;info.initialized=1;phase=IDLE;
+}
+#if ATA_PROBE_SPINDLE
+static void issue_log(enum log_step step){
+    uint8_t address=step==LOG_DIRECTORY?0u:4u;
+    log_step=step;phase=LOG_DATA;log_remaining=1;
+    SELECT=0xe0u;settle();
+    if(log_transport==LN_ATA_LOG_GPL){
+        ERROR=0;COUNT=0;LOW=0;MID=0;HIGH=0;
+        ERROR=0;COUNT=1;LOW=address;MID=step==LOG_ROTATING?3u:0u;HIGH=0;
+        command(0x2fu);
+    }else{
+        /* SMART READ LOG starts at page zero. Read pages 0..3 in order. */
+        if(step==LOG_ROTATING)log_remaining=4;
+        ERROR=0xd5u;COUNT=log_remaining;LOW=address;MID=0x4fu;HIGH=0xc2u;
+        command(0xb0u);
+    }
+}
+static void step_log(uint8_t status,uint32_t now){
+    if(status&0x80u)return;
+    if(!(status&0x40u)||(status&0x20u)||((status&9u)==9u)){
+        ln_ata_recover(now);return;
+    }
+    if(status&1u){init_complete();return;}
+    if(phase==LOG_DATA){
+        if(!(status&8u))return;
+        for(unsigned i=0;i<256u;i++)scratch.log[i]=DATA;
+        if(log_transport==LN_ATA_LOG_SMART&&log_remaining==4u)
+            log_listed=ln_ata_lists_rotating(scratch.log);
+        settle();if(!--log_remaining)phase=LOG_DONE;return;
+    }
+    if(status&8u){ln_ata_recover(now);return;}
+    if(log_step==LOG_DIRECTORY&&ln_ata_lists_stats(scratch.log,log_transport)){
+        issue_log(log_transport==LN_ATA_LOG_GPL?LOG_PAGES:LOG_ROTATING);return;
+    }
+    if(log_step==LOG_PAGES){
+        log_listed=ln_ata_lists_rotating(scratch.log);
+        if(log_listed){issue_log(LOG_ROTATING);return;}
+    }
+    if(log_step==LOG_ROTATING&&log_listed)log_spindle=ln_ata_has_spindle_stats(scratch.log);
+    init_complete();
+}
+#endif
+static void finish_identification(uint32_t now){
+#if ATA_PROBE_SPINDLE
+    if(!log_attempted){
+        log_attempted=true;log_transport=ln_ata_probe_rotating(identify,&info);
+        if(log_transport!=LN_ATA_LOG_NONE){
+            log_listed=false;deadline=now+1000000u;issue_log(LOG_DIRECTORY);return;
+        }
+    }
+#else
+    (void)now;
+#endif
+    init_complete();
 }
 bool ln_ata_power_off(void) {
     if(!info.initialized||info.busy||result_ready||phase!=IDLE||!info.power_safe||!info.can_power_off)return false;
@@ -374,7 +446,7 @@ static void transfer_next(void){
         edge_count=physical_sectors-edge_offset;if(edge_count>remaining)edge_count=remaining;
         /* Read the complete physical sector before returning a partial read
          * or changing just the requested bytes of a partial write. */
-        transfer_begin(LN_ATA_READ,lba-edge_offset,physical_sectors,edge_buffer);
+        transfer_begin(LN_ATA_READ,lba-edge_offset,physical_sectors,scratch.bytes);
     }else{
         uint32_t sectors=remaining&~(physical_sectors-1u);
         if(!info.lba48&&sectors>256u)sectors=256u;
@@ -410,7 +482,12 @@ bool ln_ata_start(enum ln_ata_op op,uint64_t lba,uint32_t sectors,uint8_t *bytes
 void ln_ata_step(uint32_t now) {
     hdd_idle_expire(now);
     if(phase==OFF||phase==IDLE)return;
-    if((int32_t)(now-deadline)>=0){fail(LN_ATA_TIMEOUT);return;}
+    if((int32_t)(now-deadline)>=0){
+#if ATA_PROBE_SPINDLE
+        if(phase==LOG_DATA||phase==LOG_DONE){ln_ata_recover(now);return;}
+#endif
+        fail(LN_ATA_TIMEOUT);return;
+    }
     if((int32_t)(now-not_before)<0)return;
     if(phase==POWER){
         if(!controller_setup()){fail(LN_ATA_UNSUPPORTED);return;}
@@ -438,6 +515,9 @@ void ln_ata_step(uint32_t now) {
     }
 #endif
     uint8_t status=CONTROL;info.last_status=status;
+#if ATA_PROBE_SPINDLE
+    if(phase==LOG_DATA||phase==LOG_DONE){step_log(status,now);return;}
+#endif
 #if !defined(LINNET_PROFILE_RELEASE)
     if(perf.active&&(phase==TRANSFER||phase==FINISH)){
         perf_add(&perf.polls,1u);
@@ -511,10 +591,10 @@ void ln_ata_step(uint32_t now) {
             SELECT=0xe0u;settle();COUNT=1u;LOW=MID=HIGH=0;
             command(0x40u);phase=LBA_PROBE_DONE;return;
         }
-        info.initializing=0;info.initialized=1;phase=IDLE;return;}
+        finish_identification(now);return;}
     if(phase==LBA_PROBE_DONE){
         if(status&8u||!(status&0x40u)){fail(LN_ATA_IO);return;}
-        info.initializing=0;info.initialized=1;phase=IDLE;return;
+        finish_identification(now);return;
     }
     if(phase==TRANSFER){
         uint32_t service_started=ln_time_us(),serviced=0;
@@ -553,11 +633,11 @@ void ln_ata_step(uint32_t now) {
     }
     if(operation==LN_ATA_READ||operation==LN_ATA_WRITE){
         if(transfer_edge){
-            uint8_t *edge=edge_buffer+edge_offset*512u,*caller=buffer+done*512u;
+            uint8_t *edge=scratch.bytes+edge_offset*512u,*caller=buffer+done*512u;
             if(transfer_operation==LN_ATA_READ){
                 if(operation==LN_ATA_WRITE){
                     for(uint32_t i=0;i<edge_count*512u;++i)edge[i]=caller[i];
-                    transfer_begin(LN_ATA_WRITE,request_lba+done-edge_offset,physical_sectors,edge_buffer);return;
+                    transfer_begin(LN_ATA_WRITE,request_lba+done-edge_offset,physical_sectors,scratch.bytes);return;
                 }
                 for(uint32_t i=0;i<edge_count*512u;++i)caller[i]=edge[i];
             }

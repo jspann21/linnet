@@ -24,7 +24,15 @@ static char previous_model[41],previous_serial[21],previous_firmware[9];
 #if defined(LINNET_SRAM_MONITOR)
 static uint8_t physical_buffer[4096] __attribute__((section(".dram.flash"),aligned(32)));
 #else
+#if defined(LINNET_IMAGE_OS)
+static union {
+    uint8_t bytes[4096];
+    uint16_t log_pages[4][256];
+} physical_workspace __attribute__((aligned(32)));
+#define physical_buffer physical_workspace.bytes
+#else
 static uint8_t physical_buffer[4096] __attribute__((aligned(32)));
+#endif
 static bool physical_writing;
 static enum ln_ata_op physical_operation;
 static uint64_t physical_sector;
@@ -34,6 +42,11 @@ static bool physical_active;
 static uint8_t *physical_data;
 static uint32_t physical_offset;
 enum { OFF,RESET_ON,RESET_OFF,SOFT_ON,SOFT_OFF,CONFIGURE,IDENTIFY,TRANSFER,FINISH,PIO_MODE,DMA_MODE,DMA_WAIT,STANDBY_FLUSH,LBA_PROBE };
+#if defined(LINNET_IMAGE_OS) && !defined(LINNET_SRAM_MONITOR)
+enum { LOG_DIRECTORY=LBA_PROBE+1,LOG_PAGES,LOG_SPINDLE };
+static enum ln_ata_log_transport log_transport;
+static bool log_checked,log_rotating;
+#endif
 static void finish(uint32_t status) {
 #if !defined(LINNET_SRAM_MONITOR)
     if(dma_active){ATA(8)=2;ATA(0x18)&=~0x100cu;ATA(0x14)=0;dma_active=false;}
@@ -45,7 +58,30 @@ static void finish(uint32_t status) {
     phase=OFF;
 }
 static bool put(unsigned offset,uint16_t value){return ln_s5l_ata_write(offset,value);}
+#if defined(LINNET_IMAGE_OS) && !defined(LINNET_SRAM_MONITOR)
+static void start_log(uint32_t next){
+    bool smart=log_transport==LN_ATA_LOG_SMART;
+    uint32_t log=next==LOG_DIRECTORY?0u:4u;
+    total=smart&&next==LOG_PAGES?4u:1u;done=word=0;
+    /* READ LOG EXT addresses a single page. SMART READ LOG starts at page
+     * zero, so fetch pages 0..3 together and examine the first and last. */
+    if(!put(0x6c,0x40)||
+       (!smart&&(!put(0x58,0)||!put(0x5c,0)||!put(0x60,0)||!put(0x64,0)||!put(0x68,0)))||
+       !put(0x58,smart?0xd5:0)||!put(0x5c,(uint16_t)total)||!put(0x60,(uint16_t)log)||
+       !put(0x64,smart?0x4f:next==LOG_SPINDLE?3:0)||!put(0x68,smart?0xc2:0)||
+       !put(0x70,smart?0xb0:0x2f)){
+        ln_ata_recover(ln_time_us());return;
+    }
+    ++info.commands;phase=next;expires=ln_time_us()+1000000u;
+}
+#endif
 static void finish_identify(void){
+#if defined(LINNET_IMAGE_OS) && !defined(LINNET_SRAM_MONITOR)
+    if(!log_checked){
+        log_checked=true;log_transport=ln_ata_probe_rotating(identity,&info);
+        if(log_transport!=LN_ATA_LOG_NONE){start_log(LOG_DIRECTORY);return;}
+    }
+#endif
     if(!lba_probe_required){finish(LN_ATA_OK);return;}
     /* This exact CFA controller omits word 49's LBA bit. Prove an LBA taskfile
      * command succeeds before exposing its otherwise valid capacity. */
@@ -92,7 +128,7 @@ static bool decode(void) {
     info.standby_supported=(identity[82]&8)!=0;
     info.apm_supported=(identity[83]&0xc008u)==0x4008u;
     info.write_cache_enabled=(identity[85]&(1u<<5))!=0;
-    ln_ata_classify_media(&info,identity[217],iflash);
+    bool reported_media=ln_ata_classify_media(&info,identity[217],iflash);
     if(previous_sectors){
         if(info.sectors!=previous_sectors||info.physical_sector_bytes!=previous_physical_sector_bytes)return false;
         for(unsigned i=0;i<sizeof previous_model;i++)if(info.model[i]!=previous_model[i])return false;
@@ -101,8 +137,13 @@ static bool decode(void) {
          * rail cycle. Its matched model, firmware, and capacity identify it. */
         if(!iflash)for(unsigned i=0;i<sizeof previous_serial;i++)if(info.serial[i]!=previous_serial[i])return false;
     }
-    info.can_power_off=info.media_kind!=LN_ATA_MEDIA_UNKNOWN&&info.can_flush&&
+    info.can_power_off=(reported_media||info.media_kind==LN_ATA_MEDIA_ROTATING)&&info.can_flush&&
         (info.standby_supported||iflash);
+#if defined(LINNET_IMAGE_OS) && !defined(LINNET_SRAM_MONITOR)
+    /* Reuse measured media type only after revalidating this same drive. Its
+     * statistics do not grant rail-off permission or specify an RPM. */
+    if(previous_sectors&&log_rotating&&info.media_kind==LN_ATA_MEDIA_UNKNOWN)info.media_kind=LN_ATA_MEDIA_ROTATING;
+#endif
     info.capabilities=info.lba48|(info.can_flush<<1)|(info.standby_supported<<2)|
         (info.apm_supported<<3)|(info.write_cache_enabled<<4);
     info.idle_timeout_us=30000000;info.wake_timeout_us=15000000;
@@ -120,7 +161,12 @@ static void reset(uint32_t now) {
     info.powered=info.initializing=1;
     ATA(0x18)=1;due=now+10000;expires=now+15000000;phase=RESET_ON;
 }
-void ln_ata_init(uint32_t now){info=(struct ln_ata_info){0};previous_sectors=0;previous_physical_sector_bytes=0;info.spinups=1;reset(now);}
+void ln_ata_init(uint32_t now){
+#if defined(LINNET_IMAGE_OS) && !defined(LINNET_SRAM_MONITOR)
+    log_checked=log_rotating=false;
+#endif
+    info=(struct ln_ata_info){0};previous_sectors=0;previous_physical_sector_bytes=0;info.spinups=1;reset(now);
+}
 void ln_ata_recover(uint32_t now){
     previous_sectors=info.sectors;
     previous_physical_sector_bytes=info.physical_sector_bytes;
@@ -186,6 +232,41 @@ static bool start_io(enum ln_ata_op op,uint64_t lba,uint32_t sectors,uint8_t *bu
 }
 static void step_io(uint32_t now) {
     if(phase==OFF)return;
+#if defined(LINNET_IMAGE_OS) && !defined(LINNET_SRAM_MONITOR)
+    if(phase>=LOG_DIRECTORY){
+        uint16_t status;
+        if((int32_t)(now-expires)>=0||!ln_s5l_ata_read(0x74,&status)){
+            ln_ata_recover(now);return;
+        }
+        if(status&0x80u)return;
+        if(status&0x21u){
+            /* A clean command rejection retires an optional log lookup. An
+             * unfinished data phase or controller fault needs a fresh reset. */
+            if((status&0x68u)==0x40u)finish_identify();else ln_ata_recover(now);
+            return;
+        }
+        if(done<total){
+            if(!(status&8u))return;
+            uint32_t slice=ln_time_us();
+            do {
+                if(!ln_s5l_ata_read(0x54,&physical_workspace.log_pages[done][word])){ln_ata_recover(now);return;}
+                ++word;
+            }while(word<256u&&ln_time_us()-slice<500u);
+            if(word==256u){++done;word=0;}
+            return;
+        }
+        if((status&0x48u)!=0x40u)return;
+        if(phase==LOG_DIRECTORY&&ln_ata_lists_stats(physical_workspace.log_pages[0],log_transport)){
+            start_log(LOG_PAGES);return;
+        }
+        bool listed=phase==LOG_PAGES&&ln_ata_lists_rotating(physical_workspace.log_pages[0]);
+        if(listed&&log_transport==LN_ATA_LOG_GPL){start_log(LOG_SPINDLE);return;}
+        if((listed||phase==LOG_SPINDLE)&&ln_ata_has_spindle_stats(physical_workspace.log_pages[total-1u])){
+            log_rotating=true;info.media_kind=LN_ATA_MEDIA_ROTATING;
+        }
+        finish_identify();return;
+    }
+#endif
     if((int32_t)(now-expires)>=0){finish(LN_ATA_TIMEOUT);return;}
     if(phase<IDENTIFY && (int32_t)(now-due)<0)return;
 #if !defined(LINNET_SRAM_MONITOR)
