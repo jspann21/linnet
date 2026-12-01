@@ -1,5 +1,5 @@
 #include "hal/pp502x/soc.h"
-#include "hal/api/ata.h"
+#include "hal/ata_media.h"
 #include "hal/pp502x/target.h"
 #include "hal/api/platform.h"
 #define R32(a) (*(volatile uint32_t *)(uintptr_t)(a))
@@ -242,18 +242,15 @@ static bool identify_valid(void) {
     ATA_RECORD(21, 10);
     if(previous_capacity&&(!same_string(previous_model,info.model,41u)||!same_string(previous_serial,info.serial,21u)||!same_string(previous_firmware,info.firmware,9u)))return false;
     info.sectors=sectors;
-    bool iflash=same_string(info.model,"iFlash-Platform iPod Adapters",30u);
+    bool iflash=ln_ata_text_matches(info.model,"iFlash-Platform iPod Adapters");
     if(iflash)info.quirks|=8u;
-    info.rotation_rpm=identify[217]>=0x401u&&identify[217]!=0xffffu?identify[217]:0u;
-    info.media_kind=(iflash||identify[217]==1u)?LN_ATA_MEDIA_SOLID_STATE:(info.rotation_rpm?LN_ATA_MEDIA_ROTATING:LN_ATA_MEDIA_UNKNOWN);
-    bool identify_media_known=info.media_kind!=LN_ATA_MEDIA_UNKNOWN;
-    if(!identify_media_known)ln_target_ata_classify(info.model,&info.media_kind,&info.rotation_rpm);
+    bool identify_media_known=ln_ata_classify_media(&info,identify[217],iflash);
     bool commands_valid=(identify[83]&0xc000u)==0x4000u;
     bool enabled_valid=(identify[87]&0xc000u)==0x4000u;
     info.standby_supported=commands_valid&&enabled_valid&&(identify[82]&identify[85]&8u);
     info.apm_supported=commands_valid&&(identify[83]&8u);
     info.write_cache_enabled=commands_valid&&enabled_valid&&(identify[82]&identify[85]&32u);
-    /* A fallback target classification improves diagnostics and policy timing,
+    /* A fallback model classification improves diagnostics and policy timing,
      * but does not by itself authorize rail removal.  Keep that dependent on
      * an ATA-native media claim (or the separately handled exact iFlash case). */
     info.can_power_off=identify_media_known&&info.standby_supported;

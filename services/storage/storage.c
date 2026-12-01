@@ -50,7 +50,7 @@ static uint32_t media_owner;
 #define MEDIA_WAKE_GENERATION 0x76000001u
 static uint32_t video_browse_until,media_wake_ticket;
 static uint32_t media_wake_status;
-static bool video_browse,video_wake_requested,music_boundary,music_wake_requested;
+static bool video_browse,video_wake_requested,music_boundary,music_wake_requested,music_playing;
 static uint32_t fixed_owner,fixed_started;
 static uint32_t media_read_ahead=LN_BLOCK_READ_AHEAD_DEFAULT;
 static bool media_canceled,media_opening;
@@ -251,7 +251,7 @@ void ln_storage_progress(void *context){
         }
     }
     ln_block_allow_idle(phase==6&&!locked&&!pending&&!media_realtime&&!music_boundary&&
-        (!video_browse||(int32_t)(now-video_browse_until)>=0));
+        (!video_browse||(int32_t)(now-video_browse_until)>=0),music_playing);
     ln_block_step(now);
 #if defined(LINNET_IMAGE_OS)
     if((int32_t)(now-background_at)>=0){background_at=now+1000u;
@@ -274,7 +274,7 @@ void ln_storage_progress(void *context){
     ln_core_watchdog_feed();
 #endif
 }
-void ln_storage_init(void){phase=1;partition_scale=1;error=found=opening=0;pending=locked=media_realtime=media_realtime_wake_requested=music_boundary=music_wake_requested=false;media_wake_ticket=0;media_read_ahead=LN_BLOCK_READ_AHEAD_DEFAULT;
+void ln_storage_init(void){phase=1;partition_scale=1;error=found=opening=0;pending=locked=media_realtime=media_realtime_wake_requested=music_boundary=music_wake_requested=music_playing=false;media_wake_ticket=0;media_read_ahead=LN_BLOCK_READ_AHEAD_DEFAULT;
     media_wake_status=LN_ATA_OK;
 #if !defined(LINNET_PROFILE_RELEASE)
     uint32_t timing_flags=(poll_timing.depth[0]||poll_timing.depth[1])?1u<<29:0u;
@@ -408,8 +408,9 @@ int ln_storage_media_realtime(bool active){
         ln_time_us()+30000000u,&media_wake_ticket))media_realtime_wake_requested=true;
     return 0;
 }
-void ln_storage_music_boundary(uint32_t intents){
-    if(!intents||!ln_storage_mounted()){
+void ln_storage_music_activity(uint32_t intents){
+    music_playing=(intents&LN_STORAGE_MUSIC_PLAYING)!=0;
+    if(!(intents&(LN_STORAGE_MUSIC_BOUNDARY|LN_STORAGE_MUSIC_PREPARE))||!ln_storage_mounted()){
         music_boundary=music_wake_requested=false;return;
     }
     struct ln_ata_state device;ln_ata_state_snapshot(&device);

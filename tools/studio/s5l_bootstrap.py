@@ -22,7 +22,7 @@ def build(serial, output=None):
     inputs=[*sources,*probe_sources,ROOT/'hal/api/power.h',ROOT/'hal/s5l8702/watchdog.h',ROOT/'hal/s5l8702/aes.h',ROOT/'hal/api/audio.h',ROOT/'hal/arm926/mmu.h',ROOT/'hal/s5l8702/usb.h',ROOT/'hal/s5l8702/boot_state.h',ROOT/'hal/s5l8702/timer.h',ROOT/'hal/s5l8702/irq.h',board.parent/'flash.h',ROOT/'hal/s5l8702/spi.h',ROOT/'hal/arm926/cache.h',ROOT/'hal/pmu/pcf50635.h',ROOT/'hal/s5l8702/pcm_dma.h',board.parent/'board.h',ROOT/'hal/api/input.h',ROOT/'hal/api/display.h',ROOT/'hal/api/ata.h',ROOT/'hal/api/core.h',ROOT/'hal/codecs/codec.h',ROOT/'hal/s5l8702/board.h',board.parent/'panel.h',ROOT/'hal/s5l8702/lcd_bus.h',ROOT/'hal/s5l8702/i2c.h',ROOT/'hal/s5l8702/ata_pio.h',ROOT/'services/storage/fat32.h',board/'memory.ld',board/'rom_transfer.S',board/'sram_bridge.S',ROOT/'hal/s5l8702/registers.h',
             ROOT/'hal/api/usb.h',ROOT/'hal/link/link.h',ROOT/'boot/include/linnet_bytes.h',
             ROOT/'boot/include/linnet_boot.h',ROOT/'boot/include/loader.h',ROOT/'boot/include/sha256.h',ROOT/'hal/link/dispatch.h',ROOT/'boot/src/crc32.inc',Path(__file__)]
-    inputs.extend([ROOT/'hal/api/platform.h',ROOT/'hal/api/click_pcm.h',ROOT/'ui/profiles/color320/boot_font.h'])
+    inputs.extend([ROOT/'hal/api/platform.h',ROOT/'hal/api/click_pcm.h',ROOT/'hal/ata_media.h',ROOT/'ui/profiles/color320/boot_font.h'])
     digest=hashlib.sha256(serial.encode())
     for path in inputs:digest.update(path.read_bytes())
     digest.update(json.dumps({k:v['sha256'] for k,v in chain.items()},sort_keys=True).encode())

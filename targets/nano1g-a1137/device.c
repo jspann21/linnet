@@ -1,7 +1,6 @@
 /* Board policy for the first-generation iPod nano. */
 #include "hal/pp502x/target.h"
 #include "hal/api/power.h"
-#include "hal/api/ata.h"
 #include "hal/api/core.h"
 #include "hal/api/input.h"
 #include "hal/api/platform.h"
@@ -15,13 +14,6 @@ void ln_target_backlight(bool on, uint8_t brightness)
 
 /* The onboard flash has no separate IDE power switch. */
 void ln_target_ata_power(bool on) { (void)on; }
-void ln_target_ata_classify(const char *model, uint32_t *kind, uint32_t *rpm)
-{
-    (void)model;
-    *kind = LN_ATA_MEDIA_SOLID_STATE;
-    *rpm = 0;
-}
-
 bool ln_target_ata_prepare_pio(void)
 {
     /* Enter through the retail disk loader. Claim only its live, idle IDE

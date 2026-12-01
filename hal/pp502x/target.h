@@ -24,9 +24,4 @@ void ln_target_switches_rearm(uint32_t sample);
 bool ln_target_disk_screen(bool symbol_visible);
 /* Normalized switch bits: bit 5 is Hold released, bit 7 headphones present. */
 
-/* A target may fill older IDENTIFY fields that predate the ATA media/rotation
- * words.  Implementations must match an exact device identity and leave
- * unrecognized devices unchanged. */
-void ln_target_ata_classify(const char *model,uint32_t *media_kind,uint32_t *rotation_rpm);
-
 #endif

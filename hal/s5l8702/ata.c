@@ -1,4 +1,4 @@
-#include "hal/api/ata.h"
+#include "hal/ata_media.h"
 #include "ata_pio.h"
 #include "board.h"
 #include "registers.h"
@@ -62,15 +62,11 @@ static void text(char *out,unsigned first,unsigned count) {
     unsigned length=capacity;while(length&&out[length-1]==' ')length--;
     for(unsigned i=length;i<=capacity;i++)out[i]=0;
 }
-static bool exact(const char *left,const char *right){
-    unsigned at=0;while(right[at]&&left[at]==right[at])at++;
-    return !left[at]&&!right[at];
-}
 static bool decode(void) {
     text(info.model,27,20);text(info.serial,10,10);text(info.firmware,23,4);
     info.quirks=0;
-    bool iflash=exact(info.model,"iFlash-Platform iPod Adapters")&&
-        exact(info.firmware,"iFlash85")&&(identity[83]&0xc004u)==0x4004u;
+    bool iflash=ln_ata_text_matches(info.model,"iFlash-Platform iPod Adapters")&&
+        ln_ata_text_matches(info.firmware,"iFlash85")&&(identity[83]&0xc004u)==0x4004u;
     lba_probe_required=!(identity[49]&(1u<<9));
     if(lba_probe_required&&!iflash)return false;
     if(iflash){info.compact_flash=1;info.quirks=(lba_probe_required?1u:0u)|12u;}
@@ -96,9 +92,7 @@ static bool decode(void) {
     info.standby_supported=(identity[82]&8)!=0;
     info.apm_supported=(identity[83]&0xc008u)==0x4008u;
     info.write_cache_enabled=(identity[85]&(1u<<5))!=0;
-    info.rotation_rpm=identity[217]>=0x401u && identity[217]!=0xffff?identity[217]:0;
-    info.media_kind=iflash||identity[217]==1?LN_ATA_MEDIA_SOLID_STATE:
-        info.rotation_rpm?LN_ATA_MEDIA_ROTATING:LN_ATA_MEDIA_UNKNOWN;
+    ln_ata_classify_media(&info,identity[217],iflash);
     if(previous_sectors){
         if(info.sectors!=previous_sectors||info.physical_sector_bytes!=previous_physical_sector_bytes)return false;
         for(unsigned i=0;i<sizeof previous_model;i++)if(info.model[i]!=previous_model[i])return false;
@@ -107,27 +101,7 @@ static bool decode(void) {
          * rail cycle. Its matched model, firmware, and capacity identify it. */
         if(!iflash)for(unsigned i=0;i<sizeof previous_serial;i++)if(info.serial[i]!=previous_serial[i])return false;
     }
-    bool keep_standby_power=false;
-    /* The SRAM monitor does not remove the disk supply. Keep its media kind
-     * conservative and leave the model fallback to persistent Boot and OS. */
-#if !defined(LINNET_SRAM_MONITOR)
-    /* These mechanical drives omit IDENTIFY word 217's rotation rate.
-     * MK1231GAL: Toshiba's 2008-09-10 product specifications, 4,200 rpm:
-     * https://www.global.toshiba/ww/news/corporate/2008/09/pr1001.html
-     * MK1634GAL: Toshiba's 2009-09-10 product specifications, 4,200 rpm:
-     * https://www.global.toshiba/ww/news/corporate/2009/09/pr1001.html */
-    if(info.media_kind==LN_ATA_MEDIA_UNKNOWN &&
-       (exact(info.model,"TOSHIBA MK3008GAL")||exact(info.model,"TOSHIBA MK1231GAL")||
-        exact(info.model,"TOSHIBA MK1634GAL"))){
-        info.media_kind=LN_ATA_MEDIA_ROTATING;info.rotation_rpm=4200;
-    }
-    /* Samsung's 2009 Hard Disk Drive Product Guide lists this Spinpoint N3A
-     * at 3600 RPM. Cold power-on adds 1.2 s over an ATA standby wake. */
-    if(info.media_kind==LN_ATA_MEDIA_UNKNOWN&&exact(info.model,"SAMSUNG HS12YHA")){
-        info.media_kind=LN_ATA_MEDIA_ROTATING;info.rotation_rpm=3600;keep_standby_power=true;
-    }
-#endif
-    info.can_power_off=!keep_standby_power&&info.media_kind!=LN_ATA_MEDIA_UNKNOWN&&info.can_flush&&
+    info.can_power_off=info.media_kind!=LN_ATA_MEDIA_UNKNOWN&&info.can_flush&&
         (info.standby_supported||iflash);
     info.capabilities=info.lba48|(info.can_flush<<1)|(info.standby_supported<<2)|
         (info.apm_supported<<3)|(info.write_cache_enabled<<4);

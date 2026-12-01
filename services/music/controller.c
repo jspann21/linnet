@@ -924,16 +924,18 @@ static void music_step(void){
     uint64_t track_frames=p.frames?p.frames:current.track.frames;
     uint64_t position=ln_player_position();
 #endif
+    uint32_t disk_intents=audio.playing&&(p.phase==LN_PLAYER_PLAY||p.phase==LN_PLAYER_DRAIN)?
+        LN_STORAGE_MUSIC_PLAYING:0u;
 #if defined(LINNET_PLAYER_COMPRESSED_CACHE)
     uint64_t wake_window=track_frames>>2,maximum=(uint64_t)audio.rate*30u;
     if(wake_window>maximum)wake_window=maximum;
-    ln_storage_music_boundary((active&&have_current&&allow_next&&p.phase==LN_PLAYER_PLAY&&audio.playing&&
-        track_frames&&(position>=track_frames||track_frames-position<=wake_window)?LN_STORAGE_MUSIC_BOUNDARY:0u)
+    if(active&&have_current&&allow_next&&p.phase==LN_PLAYER_PLAY&&audio.playing&&track_frames&&
+       (position>=track_frames||track_frames-position<=wake_window))disk_intents|=LN_STORAGE_MUSIC_BOUNDARY;
 #if defined(LINNET_TARGET_VIDEO5G_M25)
-        |(ln_player_startup_disk()?LN_STORAGE_MUSIC_PREPARE:0u)
+    if(ln_player_startup_disk())disk_intents|=LN_STORAGE_MUSIC_PREPARE;
 #endif
-        );
 #endif
+    ln_storage_music_activity(disk_intents);
 #if !defined(LINNET_PROFILE_RELEASE)
     if(urgent)budget_count(&budget_urgent_windows);
     if(audio.playing&&audio.queued<read_runway)budget_count(&budget_low_pcm_windows);

@@ -65,8 +65,8 @@ void ln_storage_video_browse(bool active, bool activity);
  * Returns 1 ready/inactive/nonrotating, 0 wake pending, -1 unavailable. */
 int ln_storage_media_realtime(bool active);
 /* Preparation wakes known media; the join hint applies only to rotating media. */
-enum {LN_STORAGE_MUSIC_BOUNDARY=1u,LN_STORAGE_MUSIC_PREPARE=2u};
-void ln_storage_music_boundary(uint32_t intents);
+enum {LN_STORAGE_MUSIC_BOUNDARY=1u,LN_STORAGE_MUSIC_PREPARE=2u,LN_STORAGE_MUSIC_PLAYING=4u};
+void ln_storage_music_activity(uint32_t intents);
 #if defined(LINNET_TARGET_VIDEO5G_M25) && defined(LINNET_IMAGE_OS)
 /* Pure startup readiness: 1 ready/unknown, 0 power wait, -1 unavailable. */
 int ln_storage_music_disk_ready(void);

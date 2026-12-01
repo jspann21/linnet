@@ -81,7 +81,7 @@ static bool active_retry,recovering,frozen;
 static bool barrier_failed;
 static uint32_t quiesce_state,quiesce_deadline;
 static bool quiesce_keep_awake;
-static bool idle_allowed,idle_retry_active;
+static bool idle_allowed,idle_retry_active,music_playing;
 static uint32_t power_task,last_activity,standby_at,idle_retry_at;
 static struct ln_block_info metrics;
 #if !defined(LINNET_PROFILE_RELEASE)
@@ -282,7 +282,7 @@ void ln_block_init(uint32_t now) {
     metrics=(struct ln_block_info){0};invalidate_cache();next_id=active_count=streak=quiesce_state=0;
     frozen=recovering=active_retry=quiesce_keep_awake=false;
     barrier_failed=false;window_first=window_count=0;
-    idle_allowed=idle_retry_active=false;power_task=standby_at=idle_retry_at=0;last_activity=now;
+    idle_allowed=idle_retry_active=music_playing=false;power_task=standby_at=idle_retry_at=0;last_activity=now;
 #if !defined(LINNET_PROFILE_RELEASE)
     injected=active_fault=0;perf=(struct block_performance){0};
     schedule_perf=(struct block_schedule_performance){0};
@@ -380,6 +380,13 @@ static bool issue(void) {
     return ln_ata_start((enum ln_ata_op)s->op,s->lba,data?active_sectors:0,
         data?(s->direct?s->caller:transfer):0,active_deadline);
 }
+/* A stopped spindle can wake without a reset and fresh IDENTIFY. Keep that
+ * path during music, and for one more disk idle interval between accesses. */
+static uint32_t rail_off_delay(const struct ln_ata_state *device){
+    if(!device->can_power_off)return 0;
+    if(device->media_kind==LN_ATA_MEDIA_ROTATING)return music_playing?0:device->idle_timeout_us;
+    return 2000000u;
+}
 static void step_inner(uint32_t now) {
     if(idle_retry_active&&(int32_t)(now-idle_retry_at)>=0)idle_retry_active=false;
     ln_ata_step(now);
@@ -466,8 +473,8 @@ static void step_inner(uint32_t now) {
         else if(!frozen&&idle_allowed&&!barrier_failed&&!device.failed&&!device.initializing&&!device.busy&&
                 !metrics.quarantined&&!idle_retry_active){
             bool free=true;for(uint32_t i=0;i<8u;++i)if(slots[i].state!=FREE)free=false;
-            if(free&&device.powered&&standby_at&&
-               now-standby_at>=2000000u&&device.can_power_off){
+            uint32_t delay=standby_at?rail_off_delay(&device):0;
+            if(free&&device.powered&&delay&&now-standby_at>=delay){
                 /* A clean rail-off leaves the media unchanged. Retain verified
                  * read windows so a cached request can leave the drive off. */
                 if(!ln_ata_power_off()){++metrics.idle_failures;idle_retry_at=now+5000000u;idle_retry_active=true;invalidate_cache();}
@@ -639,8 +646,9 @@ uint32_t ln_block_next_deadline(uint32_t now) {
         (int32_t)(slots[i].deadline-next)<0)next=slots[i].deadline;
     struct ln_ata_state device;ln_ata_state_snapshot(&device);
     if(oldest(QUEUED)>=0&&!active_count&&!device.initializing&&!power_task)next=now;
-    if(idle_allowed&&!frozen&&!power_task&&device.powered){
-        uint32_t due=standby_at?standby_at+2000000u:last_activity+device.idle_timeout_us;
+    uint32_t delay=standby_at?rail_off_delay(&device):device.idle_timeout_us;
+    if(idle_allowed&&!frozen&&!power_task&&device.powered&&delay){
+        uint32_t due=(standby_at?standby_at:last_activity)+delay;
         if(idle_retry_active&&(int32_t)(idle_retry_at-due)>0)due=idle_retry_at;
         if((int32_t)(due-now)>0&&(int32_t)(due-next)<0)next=due;
     }
@@ -690,7 +698,7 @@ void ln_block_schedule_metrics(uint32_t out[4]){
     out[2]=schedule_perf.ready_max;out[3]=schedule_perf.flags;
 }
 #endif
-void ln_block_allow_idle(bool allowed){idle_allowed=allowed;}
+void ln_block_allow_idle(bool allowed,bool playing){idle_allowed=allowed;music_playing=playing;}
 uint32_t ln_block_request_timeout(void){
     struct ln_ata_state device;ln_ata_state_snapshot(&device);
     return (!device.powered||device.sleeping||device.initializing||power_task)?30000000u:5000000u;
