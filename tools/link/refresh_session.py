@@ -181,7 +181,29 @@ class Windows:
 
 def _usb_nodes():
     # Fixed query: client requests cannot supply PowerShell or instance paths.
-    script = r"""$ErrorActionPreference='Stop'; @(Get-PnpDevice -PresentOnly | Where-Object {$_.InstanceId -like 'USB\VID_*' -and $_.InstanceId -notlike '*&MI_*'} | ForEach-Object { $p=Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_LocationPaths -ErrorAction SilentlyContinue; $parent=Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_Parent -ErrorAction SilentlyContinue; $address=Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_Address -ErrorAction SilentlyContinue; [pscustomobject]@{id=$_.InstanceId; locations=@($p.Data); status=$_.Status; parent=$parent.Data; port=$address.Data} }) | ConvertTo-Json -Compress"""
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$nodes = @(Get-PnpDevice -PresentOnly | Where-Object {
+    $_.InstanceId -like 'USB\VID_*' -and $_.InstanceId -notlike '*&MI_*'
+})
+if ($nodes.Count -eq 0) { '[]'; return }
+$keys = 'DEVPKEY_Device_LocationPaths', 'DEVPKEY_Device_Parent', 'DEVPKEY_Device_Address'
+# Windows PowerShell can misattribute properties when given multiple CIM nodes at once.
+$rows = foreach ($node in $nodes) {
+    $values = @{}
+    foreach ($p in (Get-PnpDeviceProperty -InputObject $node -KeyName $keys -ErrorAction SilentlyContinue)) {
+        $values[$p.KeyName] = $p.Data
+    }
+    [pscustomobject]@{
+        id=$node.InstanceId
+        status=$node.Status
+        locations=@($values.DEVPKEY_Device_LocationPaths)
+        parent=$values.DEVPKEY_Device_Parent
+        port=$values.DEVPKEY_Device_Address
+    }
+}
+ConvertTo-Json -Compress -InputObject @($rows)
+"""
     result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
                             capture_output=True, text=True, timeout=30, check=True,
                             creationflags=subprocess.CREATE_NO_WINDOW)
