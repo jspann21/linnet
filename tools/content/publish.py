@@ -940,12 +940,15 @@ def _publish_music(stage, identity, disk_number, expected_disk_serial,
             raise RuntimeError("stage changed during publication")
         _same_target(identity, inspect_target(disk_number, expected_disk_serial, expected_volume_serial, expected_drive))
         guard()
+        reference_parents = {}
         for index, item in enumerate(inventory["existing_files"]):
             if progress and index % 100 == 0:
                 progress(f"Confirming music references {index + 1:,}/{len(inventory['existing_files']):,}…")
-            snapshot = _existing_stat(root / item["path"].lstrip("/"), root, item["bytes"], item["mtime_ns"])
+            snapshot = _existing_stat(root / item["path"].lstrip("/"), root, item["bytes"], item["mtime_ns"],
+                                      parents=reference_parents)
             if snapshot.st_ino != item["inode"]:
                 raise RuntimeError(f"existing iPod media replaced during publication: {item['path']}")
+        _recheck_parents(reference_parents, root)
         guard()
         _plain(active, root)
         if previous:

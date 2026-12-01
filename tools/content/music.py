@@ -917,21 +917,61 @@ def _mp4_frames(track, reader, codec, tags, atoms, rate):
     return frames - lead - tail
 
 
+class _MP3TagReader:
+    """Keep Mutagen's APE and ID3v1 footer probes off the active audio read."""
+    def __init__(self, stream):
+        self.stream = stream
+        self.name = stream.name
+        self.end = stream.seek(0, os.SEEK_END)
+        self.tail_offset = max(0, self.end - 160)
+        stream.seek(self.tail_offset)
+        self.tail = io.BytesIO(stream.read(160))
+        self.active = stream
+        self.seek(0)
+
+    def __getattr__(self, name):
+        return getattr(self.active, name)
+
+    def tell(self):
+        return self.active.tell() + (self.tail_offset if self.active is self.tail else 0)
+
+    def seek(self, offset, whence=os.SEEK_SET):
+        if whence == os.SEEK_CUR:
+            offset += self.tell()
+        elif whence == os.SEEK_END:
+            offset += self.end
+        elif whence != os.SEEK_SET:
+            raise ValueError('invalid seek origin')
+        if offset >= self.tail_offset:
+            self.active = self.tail
+            return self.tail_offset + self.tail.seek(offset - self.tail_offset)
+        self.active = self.stream
+        return self.stream.seek(offset)
+
+
 def _quick_metadata(path: Path, cancelled=lambda: False, *, include_cover=False,
-                    allow_unknown=False) -> dict | None:
+                    allow_unknown=False, device_file=False) -> dict | None:
     """Use optional in-process tag readers for well identified containers."""
     try:
         import mutagen
     except ImportError:
         return None
     # Raw AAC still needs probing; MP4's sample entry identifies its codec.
-    if path.suffix.lower() not in (".mp3", ".m4a", ".m4b", ".flac", ".flc", ".ogg", ".opus", ".ops", ".wv"):
+    suffix = path.suffix.lower()
+    if suffix not in (".mp3", ".m4a", ".m4b", ".flac", ".flc", ".ogg", ".opus", ".ops", ".wv"):
         return None
     stream = None
     try:
-        stream = path.open('rb')
+        if device_file and suffix == '.mp3' and os.name == 'nt':
+            # Tag reads jump between the footer and header. Sequential Windows
+            # read-ahead would transfer unused audio over USB at each jump.
+            stream = open(path, 'rb', opener=lambda name, flags: os.open(name, flags | os.O_RANDOM))
+        else:
+            stream = path.open('rb')
         reader = _CancellableReader(stream, cancelled)
-        audio = mutagen.File(reader, easy=path.suffix.lower() not in ('.m4a', '.m4b'))
+        if suffix == '.mp3':
+            reader = _MP3TagReader(reader)
+        audio = mutagen.File(reader, easy=suffix not in ('.m4a', '.m4b'))
         _check_cancel(cancelled)
         mp3_cover = None
         if include_cover and type(audio).__name__ == 'EasyMP3' and audio.tags is not None:
@@ -1690,7 +1730,7 @@ def _read_metadata(path: Path, ffprobe: str | None, existing: bool, cancelled=la
             except Exception:
                 pass
         return metadata
-    metadata = _quick_metadata(path, cancelled, include_cover=include_cover) if existing else None
+    metadata = _quick_metadata(path, cancelled, include_cover=include_cover, device_file=True) if existing else None
     _check_cancel(cancelled)
     if metadata is None and ffprobe:
         metadata = _probe(path, ffprobe, exact_frames=not existing, cancelled=cancelled)
