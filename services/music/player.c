@@ -32,7 +32,7 @@ static bool (*gain_sync)(void);
 enum slot_phase {SLOT_EMPTY,SLOT_OPEN,SLOT_DECODE,SLOT_EOF,SLOT_FAILED};
 #if defined(LINNET_PLAYER_COMPRESSED_CACHE)
 struct player_cache_window {uint32_t start,valid,target;bool filling;};
-struct player_table_cache {uint32_t start,valid,target;};
+struct player_table_cache {uint32_t start,valid;};
 #endif
 struct player_slot {
     struct ln_decoder decoder;struct ln_dsp dsp;struct ln_fat32_file media;
@@ -182,51 +182,6 @@ static bool cache_metadata(const struct player_slot *s,uint32_t at){
     return ln_decoder_cache_layout(&s->decoder,&layout)&&layout.media_end>layout.media_start&&
         ((uint64_t)at<layout.media_start||(uint64_t)at>=layout.media_end);
 }
-static bool cache_retain_tables(struct player_slot *s,uint32_t replacing){
-    struct ln_decoder_cache_layout layout;
-    if(!ln_decoder_cache_layout(&s->decoder,&layout))return true;
-    struct ln_fat32_file root;
-    if(!layout.tables_ready||!ln_storage_media_root(&root)||root.epoch!=s->media.epoch)return true;
-    /* The rotating-media owner can retain tables in the unused STAGE prefix.
-     * Copy only a complete resident range; oversized/nonresident tables keep
-     * the ordinary read path. AAC's source reads include up to 16383 bytes
-     * beyond the logical table, so retain actual file bytes there as well. */
-    bool ready=true;
-    for(uint32_t i=0;i<2u;i++){
-        struct player_table_cache *t=&s->tables[i];
-        if((t->target&&t->valid==t->target)||!layout.tables[i].bytes)continue;
-        uint64_t start=layout.tables[i].offset;
-        uint64_t bytes=layout.tables[i].bytes;
-        if(start>UINT32_MAX||start>=s->media.size||bytes>s->media.size-start)continue;
-        uint64_t tail=s->media.size-start-bytes;
-        if(tail>16383u)tail=16383u;
-        bytes+=tail;
-        if(!bytes||bytes>PLAYER_TABLE_CACHE_BYTES)continue;
-        int hit=cache_hit(s,(uint32_t)start,(uint32_t)bytes);
-        if(hit<0)continue;
-        if(t->start!=(uint32_t)start||t->target!=(uint32_t)bytes)
-            *t=(struct player_table_cache){(uint32_t)start,0,(uint32_t)bytes};
-        uint32_t copy=t->target-t->valid;if(copy>32768u)copy=32768u;
-        __builtin_memcpy(PLAYER_TABLE_CACHE(i)+t->valid,PLAYER_COMPRESSED_CACHE((uint32_t)hit)+
-            ((uint32_t)start-s->cache[hit].start)+t->valid,copy);
-        t->valid+=copy;
-        /* Postpone speculative bank reuse until its resident table is safe.
-         * Each admission attempt copies at most 32 KiB per table. */
-        if((uint32_t)hit==replacing&&t->valid!=t->target)ready=false;
-    }
-    return ready;
-}
-static bool cache_table_copy(struct player_slot *s,uint32_t at,uint8_t *buffer,uint32_t length){
-    for(uint32_t i=0;i<2u;i++){
-        const struct player_table_cache *t=&s->tables[i];
-        if(t->target&&t->valid==t->target&&at>=t->start&&at-t->start<=t->valid&&length<=t->valid-(at-t->start)){
-            struct ln_fat32_file root;
-            if(!ln_storage_media_root(&root)||root.epoch!=s->media.epoch)return false;
-            __builtin_memcpy(buffer,PLAYER_TABLE_CACHE(i)+(at-t->start),length);return true;
-        }
-    }
-    return false;
-}
 #if defined(LINNET_SOC_PP5022)
 uint8_t *ln_player_art_memory(uint32_t *bytes){
     if(!bytes)return 0;
@@ -245,7 +200,6 @@ uint8_t *ln_player_art_memory(uint32_t *bytes){
 #endif
 static bool cache_begin(struct player_slot *s,uint32_t window,uint32_t at,bool initial,uint32_t minimum){
     if(at>=s->media.size)return false;
-    if(!cache_retain_tables(s,window))return false;
     uint64_t available=s->media.size-at;
     struct ln_decoder_cache_layout layout;
     if(ln_decoder_cache_layout(&s->decoder,&layout)){
@@ -262,8 +216,7 @@ static bool cache_begin(struct player_slot *s,uint32_t window,uint32_t at,bool i
     if(!available)return false;
     struct player_cache_window *w=&s->cache[window];
     w->start=at;w->valid=0;
-    w->target=cache_metadata(s,at)?65536u:
-        initial&&s->decoder.kind!=LN_DEC_AAC_M4A?131072u:PLAYER_COMPRESSED_CACHE_BYTES;
+    w->target=initial&&s->decoder.kind!=LN_DEC_AAC_M4A?131072u:PLAYER_COMPRESSED_CACHE_BYTES;
     if(w->target>available)w->target=(uint32_t)available;
     w->filling=true;return true;
 }
@@ -289,6 +242,49 @@ static int cache_demand_read(struct player_slot *s,uint32_t at,uint8_t *buffer,u
     s->cache_demand_pending=result==0;
     return result;
 }
+/* MP4 table lookups alternate with audio reads. Keep their sequential bytes
+ * in the two table buffers so a metadata miss cannot evict a payload window. */
+static int cache_read_metadata(struct player_slot *s,const struct ln_decoder_cache_layout *layout,
+                               uint32_t at,uint8_t *buffer,uint32_t length){
+    struct ln_fat32_file root;
+    if(!ln_storage_media_root(&root)||root.epoch!=s->media.epoch||
+       at>s->media.size||length>s->media.size-at)return -1;
+    uint32_t i=0;
+    for(;i<2u;++i){
+        const struct ln_decoder_range *range=&layout->tables[i];
+        if(layout->tables_ready&&at>=range->offset&&at-range->offset<range->bytes)break;
+    }
+    struct player_table_cache *table=i<2u?&s->tables[i]:0;
+    if(!s->cache_demand_pending){
+        if(table&&at>=table->start&&at-table->start<=table->valid&&
+           length<=table->valid-(at-table->start)){
+            __builtin_memcpy(buffer,PLAYER_TABLE_CACHE(i)+(at-table->start),length);return 1;
+        }
+        /* Advance the outstanding payload tuple before submitting this read. */
+        if(io_owner==s&&cache_progress(s)<0)return -1;
+        if(io_owner)return 0;
+    }
+    if(!table||!length||length>PLAYER_TABLE_CACHE_BYTES)return cache_demand_read(s,at,buffer,length);
+    const struct ln_decoder_range *range=&layout->tables[i];
+    if(range->bytes>s->media.size-range->offset)return -1;
+    if(!table->valid||at<table->start||at-table->start>table->valid||
+       at-table->start>PLAYER_TABLE_CACHE_BYTES-length){
+        /* Include the start of a small table even on a first mid-table lookup. */
+        table->start=at-range->offset<=LN_STORAGE_MEDIA_MAX_READ-length?(uint32_t)range->offset:at;
+        table->valid=0;
+    }
+    /* The decoder reads past the final entry. Fetch that real file tail too,
+     * otherwise a four-byte advance can repeatedly wake the disk for 16 KiB. */
+    uint64_t end=range->offset+range->bytes+length-1u;
+    if(end>s->media.size)end=s->media.size;
+    uint32_t next=table->start+table->valid,chunk=(uint32_t)(end-next);
+    if(chunk>LN_STORAGE_MEDIA_MAX_READ)chunk=LN_STORAGE_MEDIA_MAX_READ;
+    if(chunk>PLAYER_TABLE_CACHE_BYTES-table->valid)chunk=PLAYER_TABLE_CACHE_BYTES-table->valid;
+    int r=cache_demand_read(s,next,PLAYER_TABLE_CACHE(i)+table->valid,chunk);
+    if(r!=1)return r;
+    table->valid+=chunk;
+    __builtin_memcpy(buffer,PLAYER_TABLE_CACHE(i)+(at-table->start),length);return 1;
+}
 static int cache_copy(struct player_slot *s,uint32_t window,uint32_t at,uint8_t *buffer,uint32_t length){
     struct player_cache_window *w=&s->cache[window];
     __builtin_memcpy(buffer,PLAYER_COMPRESSED_CACHE(window)+(at-w->start),length);
@@ -296,9 +292,7 @@ static int cache_copy(struct player_slot *s,uint32_t window,uint32_t at,uint8_t 
     if(cache_progress(s)<0)return -1;
     uint32_t consumed=at-w->start+length;
     uint32_t threshold=w->target/2u;if(threshold>524288u)threshold=524288u;
-    /* A window opened before AAC resolves mdat can contain tables and audio.
-     * Classify the consumed range and its next start, retaining the filled prefix. */
-    if(!w->filling&&!cache_metadata(s,at)&&w->target-consumed<=threshold){
+    if(!w->filling&&w->target-consumed<=threshold){
         uint32_t next=w->start+w->target,other=window^1u;
         struct player_cache_window *candidate=&s->cache[other];
         if(next<s->media.size&&!cache_metadata(s,next)&&!candidate->filling&&
@@ -329,8 +323,11 @@ static int read_media(void *context,uint64_t offset,uint8_t *buffer,uint32_t len
     if(s->cache_enabled&&length<=LN_STORAGE_MEDIA_MAX_READ){
         uint32_t at=(uint32_t)offset;
         if(length>UINT32_MAX-at)return read_disk(s,at,buffer,length);
+        struct ln_decoder_cache_layout layout;
+        if(s->decoder.kind==LN_DEC_AAC_M4A&&ln_decoder_cache_layout(&s->decoder,&layout)&&
+           (layout.media_end<=layout.media_start||at<layout.media_start||at>=layout.media_end))
+            return cache_read_metadata(s,&layout,at,buffer,length);
         if(s->cache_demand_pending)return cache_demand_read(s,at,buffer,length);
-        if(cache_table_copy(s,at,buffer,length))return 1;
         int hit=cache_cached(s,at,buffer,length);
         if(hit)return hit;
         /* Muted preparation and a healthy PCM runway keep the sequential fill.
@@ -352,11 +349,9 @@ static int read_media(void *context,uint64_t offset,uint8_t *buffer,uint32_t len
         if(at>s->media.size||length>s->media.size-at)return -1;
         uint32_t window=s->cache_current^1u;
         uint32_t begin=at;
-        if(s->cache_initial&&s->decoder.kind==LN_DEC_AAC_M4A&&!cache_metadata(s,at)){
+        if(s->cache_initial&&s->decoder.kind==LN_DEC_AAC_M4A){
             begin=at&~(131072u-1u);
-            struct ln_decoder_cache_layout layout;
-            if(ln_decoder_cache_layout(&s->decoder,&layout)&&layout.media_end>layout.media_start&&
-               begin<layout.media_start)begin=(uint32_t)layout.media_start;
+            if(begin<layout.media_start)begin=(uint32_t)layout.media_start;
         }
         if(!cache_begin(s,window,begin,s->cache_initial,length+(at-begin)))
             return cache_demand_read(s,at,buffer,length);
@@ -1012,8 +1007,8 @@ void ln_player_cache_diagnostics(uint32_t words[32]){
     words[4]=audible|(feed<<8)|((io_owner==&slots[0]?1u:io_owner==&slots[1]?2u:0u)<<16)|((uint32_t)io_open<<24);
     words[5]=(uint32_t)s->cache_enabled|((uint32_t)s->cache_pending<<1)|((uint32_t)s->cache_initial<<2)|
         ((uint32_t)s->cache_codec_checked<<3)|((uint32_t)s->cache_demand_pending<<4)|((uint32_t)s->cache_pause_canceling<<5)|
-        ((uint32_t)(s->tables[0].target&&s->tables[0].valid==s->tables[0].target)<<6)|
-        ((uint32_t)(s->tables[1].target&&s->tables[1].valid==s->tables[1].target)<<7)|(s->cache_current<<8);
+        ((uint32_t)(s->tables[0].valid!=0)<<6)|
+        ((uint32_t)(s->tables[1].valid!=0)<<7)|(s->cache_current<<8);
     words[6]=(uint32_t)(uintptr_t)io_buffer;words[7]=io_offset;words[8]=io_length;words[9]=s->generation;
     words[14]=s->media.size;words[15]=s->buffered;
     for(uint32_t i=0;i<2u;++i){
