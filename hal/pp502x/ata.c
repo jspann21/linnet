@@ -454,6 +454,8 @@ void ln_ata_step(uint32_t now) {
          * service cadence and every wait remains bounded by the deadline. */
         if(info.media_kind==LN_ATA_MEDIA_ROTATING&&
            (phase==INIT_READY||(phase==FINISH&&operation==LN_ATA_WAKE)))not_before=now+10000u;
+        /* A known iFlash stays busy for hundreds of milliseconds after reset. */
+        else if(phase==INIT_READY&&(info.quirks&8u))not_before=now+2000u;
         return;
     }
     if(!status||status==0xffu){if(phase!=INIT_READY)fail(LN_ATA_OFFLINE);return;}
