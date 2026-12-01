@@ -5,7 +5,7 @@
 #include "hal/api/audio.h"
 #include "hal/api/ata.h"
 #include "hal/api/platform.h"
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
 #define PLAYER_COMPRESSED_CACHE_BYTES 0x300000u
 #define PLAYER_COMPRESSED_CACHE(window) ((uint8_t *)(uintptr_t)(LINNET_STAGE_ADDRESS+0x100000u+(window)*PLAYER_COMPRESSED_CACHE_BYTES))
 #define PLAYER_TABLE_CACHE_BYTES 0x80000u
@@ -30,7 +30,7 @@ static uint32_t output_headroom,pending_headroom,headroom_boundary;
 static bool headroom_pending,gain_waiting;
 static bool (*gain_sync)(void);
 enum slot_phase {SLOT_EMPTY,SLOT_OPEN,SLOT_DECODE,SLOT_EOF,SLOT_FAILED};
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
 struct player_cache_window {uint32_t start,valid,target;bool filling;};
 struct player_table_cache {uint32_t start,valid,target;};
 #endif
@@ -39,7 +39,7 @@ struct player_slot {
     char path[LN_FAT32_PATH_MAX+1];int16_t pcm[PLAYER_DECODE_FRAMES*2u];
     uint64_t expected,initial,position_base,submitted;
     uint32_t phase,generation,token,buffered,rate,config_rate;bool seek_initial;
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
     struct player_cache_window cache[2];
     struct player_table_cache tables[2];
     uint32_t cache_current;
@@ -168,7 +168,7 @@ static int read_disk(struct player_slot *s,uint32_t offset,uint8_t *buffer,uint3
     uint32_t transferred=0;int r=poll_media(s,0,&transferred);
     if(!r)return 0;io_owner=0;return r==1&&transferred==length?1:-1;
 }
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
 static int cache_hit(struct player_slot *s,uint32_t at,uint32_t length){
     for(uint32_t i=0;i<2u;++i){
         const struct player_cache_window *w=&s->cache[i];
@@ -227,6 +227,7 @@ static bool cache_table_copy(struct player_slot *s,uint32_t at,uint8_t *buffer,u
     }
     return false;
 }
+#if defined(LINNET_SOC_PP5022)
 uint8_t *ln_player_art_memory(uint32_t *bytes){
     if(!bytes)return 0;
     struct ln_ata_state disk;ln_ata_state_snapshot(&disk);
@@ -241,6 +242,7 @@ uint8_t *ln_player_art_memory(uint32_t *bytes){
     if(end<=0x38000u)return 0;
     *bytes=end-0x38000u;return (uint8_t*)(uintptr_t)(LINNET_STAGE_ADDRESS+0x38000u);
 }
+#endif
 static bool cache_begin(struct player_slot *s,uint32_t window,uint32_t at,bool initial,uint32_t minimum){
     if(at>=s->media.size)return false;
     if(!cache_retain_tables(s,window))return false;
@@ -323,7 +325,7 @@ static int cache_cached(struct player_slot *s,uint32_t at,uint8_t *buffer,uint32
 #endif
 static int read_media(void *context,uint64_t offset,uint8_t *buffer,uint32_t length){
     struct player_slot *s=context;if(offset>UINT32_MAX)return -1;
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
     if(s->cache_enabled&&length<=LN_STORAGE_MEDIA_MAX_READ){
         uint32_t at=(uint32_t)offset;
         if(length>UINT32_MAX-at)return read_disk(s,at,buffer,length);
@@ -367,13 +369,13 @@ static int read_media(void *context,uint64_t offset,uint8_t *buffer,uint32_t len
 }
 static void clear_slot(struct player_slot *s){
     ln_decoder_close(&s->decoder);s->phase=SLOT_EMPTY;s->buffered=0;
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
     s->cache_enabled=s->cache_pending=s->cache_pause_canceling=s->cache_demand_pending=false;
     s->cache[0].filling=s->cache[1].filling=false;
     for(uint32_t i=0;i<2u;i++)s->tables[i]=(struct player_table_cache){0};
 #endif
 }
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
 static bool cache_supported(const struct player_slot *s){
     const char *name=s->path;
     uint32_t n=0;while(name[n])++n;
@@ -409,7 +411,7 @@ static bool start_slot(struct player_slot *s,const char *name,uint64_t expected,
     if(!name_copy(s->path,name))return false;
     s->expected=expected;s->initial=position;s->position_base=0;s->submitted=0;s->token=token;
     s->generation=generation();s->buffered=0;s->rate=0;s->seek_initial=position!=0;
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
     s->cache_enabled=s->cache_pending=s->cache_pause_canceling=s->cache_codec_checked=s->cache_demand_pending=false;
     s->cache_initial=true;s->cache_current=1u;
     for(uint32_t i=0;i<2u;++i)s->cache[i]=(struct player_cache_window){0};
@@ -445,7 +447,7 @@ static int slot_step(struct player_slot *s){
     if(elapsed>timing.decode_max_us)timing.decode_max_us=elapsed;
 #endif
     if(interrupted())return 0;if(r<0)return r;
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
     if(!s->cache_codec_checked&&
        ((s->decoder.kind==LN_DEC_MP3&&s->path[0]=='/'&&s->path[1]=='F'&&
          s->path[2]=='I'&&s->path[3]=='L'&&s->path[4]=='E'&&!s->path[5])||
@@ -546,7 +548,7 @@ static void refresh(const struct ln_audio_status *audio){
         transition=(struct ln_player_transition){.token=slots[audible].token,.gapless=clean,.boundary=join_boundary,.underruns=audio->underruns};
         event_pending=true;join_pending=false;have_next=false;state.next_phase=LN_PLAYER_NEXT_NONE;state.next_error=0;
         if(clean)state.gapless_joins++;else state.missed_joins++;clear_slot(&slots[old]);
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
         activate_cache(&slots[audible]);
 #endif
     }
@@ -609,7 +611,7 @@ bool ln_player_open_configured(const char *name,uint64_t bytes,uint64_t position
 #endif
     audible=feed=0;state=(struct ln_player_status){.phase=LN_PLAYER_OPEN,.generation=slots[0].generation};
     io_owner=0;stop_requested=seek_requested=pause_requested=have_next=cancel_next=false;
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
     activate_cache(&slots[0]);
 #endif
     skip_requested=seek_paused=false;
@@ -712,7 +714,7 @@ bool ln_player_seek(uint64_t frame){
 }
 static bool drain_canceled(void){
     if(!io_owner)return true;int r=ln_storage_media_poll(io_owner->generation,0,0);if(!r)return false;
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
     io_owner->cache_demand_pending=false;
 #endif
     ln_decoder_read_drained(&io_owner->decoder);io_owner=0;return true;
@@ -733,7 +735,7 @@ static void player_advance(void){
         if(!have_next||state.next_phase!=LN_PLAYER_NEXT_READY||!next->buffered||next->submitted){fail(22);return;}
         if(!ln_audio_halt()){fail(20);return;}
         audio_ready=false;clear_slot(&slots[audible]);audible^=1u;feed=audible;
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
         activate_cache(next);
 #endif
         next->generation=generation();next->submitted=0;next->position_base=0;
@@ -751,7 +753,7 @@ static void player_advance(void){
         if(stop_requested)return;
         clear_slot(&slots[audible^1u]);have_next=cancel_next=join_pending=event_pending=false;state.next_phase=LN_PLAYER_NEXT_NONE;
         struct player_slot *s=&slots[audible];feed=audible;ln_decoder_read_drained(&s->decoder);
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
         s->cache_demand_pending=false;s->cache_initial=true;s->cache_current=1u;
         for(uint32_t i=0;i<2u;++i)s->cache[i]=(struct player_cache_window){0};
 #endif
@@ -770,7 +772,7 @@ static void player_advance(void){
         if(stop_requested||seek_requested)return;
     }
     if(state.phase==LN_PLAYER_ERROR)return;
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
     if(io_owner&&io_owner->phase==SLOT_EOF){
         struct player_slot *finished=io_owner;
         ln_storage_media_cancel(finished->generation);
@@ -780,7 +782,7 @@ static void player_advance(void){
 #endif
     struct ln_audio_status audio={0};
     if(audio_ready){ln_audio_snapshot(&audio);refresh(&audio);if(audio.fault){fail(12);return;}}
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
     if(slots[audible].cache_pending&&io_owner!=&slots[audible])activate_cache(&slots[audible]);
     struct player_slot *paused=&slots[audible];
     if((pause_requested||state.phase==LN_PLAYER_PAUSE)&&io_owner==paused&&paused->cache_enabled)
@@ -795,7 +797,7 @@ static void player_advance(void){
 #endif
     if(state.phase==LN_PLAYER_PAUSE)return;
     if(pause_requested&&!io_owner){pause_requested=false;ln_audio_pause();state.phase=LN_PLAYER_PAUSE;return;}
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
     struct player_slot *cached=&slots[audible];
     if(!pause_requested&&cached->cache_enabled&&cached->phase!=SLOT_EOF&&
        (cached->cache[0].filling||cached->cache[1].filling)&&cache_progress(cached)<0){
@@ -841,7 +843,7 @@ static void player_advance(void){
     if(state.phase==LN_PLAYER_PRIME){
         ln_audio_snapshot(&audio);
         uint32_t prime_frames=startup_frames(s->rate);
-#if defined(LINNET_SOC_PP5022)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
         /* A drained rate change needs more runway for its first cold disk read. */
         if(join_pending&&!join_gapless&&s->rate!=slots[audible].rate)
             prime_frames=prefetch_frames(s->rate);
@@ -909,7 +911,7 @@ void ln_player_step(void){
         pause_requested=false;ln_audio_pause();state.phase=LN_PLAYER_PAUSE;
         if(io_owner){
             pause_io_canceling=true;ln_storage_media_cancel(io_owner->generation);
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
             if(io_owner==&slots[audible]&&io_owner->cache_enabled)io_owner->cache_pause_canceling=true;
 #endif
         }
@@ -1001,7 +1003,7 @@ uint32_t ln_player_deadline(uint32_t now){
     return ln_player_busy()?now+10000u:now+200000u;
 }
 void ln_player_snapshot(struct ln_player_status *out){if(out)*out=state;}
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS) && !defined(LINNET_PROFILE_RELEASE)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE) && !defined(LINNET_PROFILE_RELEASE)
 /* Requested snapshots only: no playback hooks, counters or cache ownership changes. */
 void ln_player_cache_diagnostics(uint32_t words[32]){
     const struct player_slot *s=&slots[feed];

@@ -2,6 +2,12 @@
 #define LINNET_MUSIC_PLAYER_H
 #include <stdint.h>
 #include <stdbool.h>
+#if defined(LINNET_IMAGE_OS)
+#include "linnet_target.h"
+#endif
+#if defined(LINNET_IMAGE_OS) && (defined(LINNET_SOC_PP5022) || defined(LINNET_TARGET_CLASSIC6G_N25))
+#define LINNET_PLAYER_COMPRESSED_CACHE 1
+#endif
 struct ln_dsp_config;
 struct ln_fat32_file;
 bool ln_player_open_file(const struct ln_fat32_file *,bool (*configure)(uint32_t,struct ln_dsp_config *));
@@ -56,7 +62,7 @@ bool ln_player_busy(void);
 uint8_t *ln_player_art_memory(uint32_t *bytes);
 #endif
 uint32_t ln_player_deadline(uint32_t now);
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_OS) && !defined(LINNET_PROFILE_RELEASE)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE) && !defined(LINNET_PROFILE_RELEASE)
 void ln_player_cache_diagnostics(uint32_t words[32]);
 #endif
 void ln_player_snapshot(struct ln_player_status *out);

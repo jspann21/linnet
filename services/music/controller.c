@@ -920,16 +920,16 @@ static void music_step(void){
     apply_sound();
     bool urgent=ln_player_prefetch_urgent();
     uint32_t read_runway=ln_player_background_frames(audio.rate);
-#if defined(LINNET_PHOTOS) || defined(LINNET_SOC_PP5022)
+#if defined(LINNET_PHOTOS) || defined(LINNET_PLAYER_COMPRESSED_CACHE)
     uint64_t track_frames=p.frames?p.frames:current.track.frames;
     uint64_t position=ln_player_position();
 #endif
-#if defined(LINNET_SOC_PP5022)
+#if defined(LINNET_PLAYER_COMPRESSED_CACHE)
     uint64_t wake_window=track_frames>>2,maximum=(uint64_t)audio.rate*30u;
     if(wake_window>maximum)wake_window=maximum;
     ln_storage_music_boundary((active&&have_current&&allow_next&&p.phase==LN_PLAYER_PLAY&&audio.playing&&
         track_frames&&(position>=track_frames||track_frames-position<=wake_window)?LN_STORAGE_MUSIC_BOUNDARY:0u)
-#if LINNET_TARGET_NUMBER==25u
+#if defined(LINNET_TARGET_VIDEO5G_M25)
         |(ln_player_startup_disk()?LN_STORAGE_MUSIC_PREPARE:0u)
 #endif
         );
