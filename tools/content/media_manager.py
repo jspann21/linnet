@@ -715,7 +715,7 @@ def _run(identity, selected, pending=(), *, progress=lambda message: None, cance
             if kind == 'Music':
                 # Unchanged source fingerprints and verified outputs already
                 # prove these paths were accepted by the previous compiler.
-                renamed = _normalize_music_paths(root, checkpoint, renamed_music)
+                renamed = _normalize_music_paths(root, checkpoint, renamed_music, read_checkpoint=read_checkpoint)
                 prepared, probe_deferred = _prepare_audio(root, cache, skipped['Music'], probe,
                                                           checkpoint, progress, report, aac_recovery, flac_recovery, record,
                                                           stage_progress=lambda fraction: emit_stage('Preparing audio seeks', unit, fraction),

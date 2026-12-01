@@ -65,20 +65,23 @@ def _music_import_name(name, preserved_suffix=None):
     return result
 
 
-def _normalize_music_paths(root, checkpoint, renamed):
+def _normalize_music_paths(root, checkpoint, renamed, *, read_checkpoint=None):
     from .music import _device_media_path, UnsupportedMediaPath
+    from .publish import _recheck_parents
+    read_checkpoint = read_checkpoint or checkpoint
     resolved_root = Path(root).resolve(strict=True)
     alias_cache = {}
     changed = False
     directories = source_folders(root, "Music")
     while directories:
         folder = directories.pop()
+        parents = {}
         _plain(folder, root)
         with os.scandir(folder) as iterator:
             entries = sorted(((folder / entry.name, entry) for entry in iterator),
                              key=lambda item: item[0])
         for path, entry in entries:
-            checkpoint()
+            read_checkpoint()
             # The parent was checked above. DirEntry keeps the leaf's file
             # attributes from enumeration, including Windows junctions.
             info = entry.stat(follow_symlinks=False)
@@ -89,7 +92,7 @@ def _normalize_music_paths(root, checkpoint, renamed):
             if not directory and path.suffix.lower() not in extensions("Music"):
                 continue
             try:
-                _device_media_path(path, resolved_root, alias_cache)
+                _device_media_path(path, resolved_root, alias_cache, parents=parents)
             except UnsupportedMediaPath:
                 name = _music_import_name(path.name)
                 if name == path.name:
@@ -105,8 +108,12 @@ def _normalize_music_paths(root, checkpoint, renamed):
                     candidate = stem + ending
                     destination = path.with_name(candidate)
                     number += 1
-                _plain(destination, root)
+                # A rename ends the read-only batch and changes the directory stamp.
+                _recheck_parents(parents, resolved_root)
+                parents.clear()
                 checkpoint()
+                _plain(path, root)
+                _plain(destination, root)
                 path.rename(destination)
                 changed = True
                 renamed(path, destination)
@@ -114,6 +121,8 @@ def _normalize_music_paths(root, checkpoint, renamed):
                 _device_media_path(path, resolved_root, alias_cache)
             if directory:
                 directories.append(path)
+        _recheck_parents(parents, resolved_root)
+    checkpoint()
     return changed
 
 
