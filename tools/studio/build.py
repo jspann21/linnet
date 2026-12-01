@@ -322,6 +322,8 @@ def build(profile, target, verify=False, kind="os", probe="frame", device_serial
                   '-Wno-unused-parameter','-Wno-unused-but-set-variable','-Wno-sign-compare'],
         'native_video': ['-O3','-fomit-frame-pointer'],
     }
+    if spec['hal_family'] == 'pp502x':
+        backend_flags['mp3'].append('-DLINNET_MP3_TABLES_IRAM=1')
     sources, source_origins, source_flags = [], [], []
     def add_sources(paths, origin, extra_flags=()):
         if not paths:
