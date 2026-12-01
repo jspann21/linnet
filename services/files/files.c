@@ -84,21 +84,25 @@ static void audio_remember(void){
     for(uint32_t i=0;i<f.depth;i++)audio.parents[i]=f.parents[i];
     audio.valid=true;audio.pending=audio.starting=false;
 }
-#if defined(LINNET_COVERFLOW) && (defined(LINNET_SOC_PP5022) || defined(LINNET_TARGET_CLASSIC6G_N25))
-/* Retain validated host pages and the live handles used to reach them. This
- * bounded reservation fits the unused tail of the existing artwork bank. */
+/* Retain validated host pages and the live handles used to reach them. */
 struct cached_page {struct folder folder;uint32_t rows,age;bool valid;uint8_t data[ROWS*RECORD];};
 static struct {
     struct cached_page page[2];uint32_t age;
-#if defined(LINNET_SOC_PP5022)
+#if defined(LINNET_SOC_PP5022) && defined(LINNET_COVERFLOW)
     struct cached_page *extra;uint32_t extra_count,extra_epoch;
 #endif
-} pages __attribute__((section(".cover_high"),aligned(32)));
-_Static_assert(sizeof pages<=9000u,"Files page cache exceeds the artwork-bank allowance");
+} pages
+#if defined(LINNET_COVERFLOW) && !defined(LINNET_SOC_PP5020)
+    __attribute__((section(".cover_high"),aligned(32)));
+#else
+    /* The Photo's artwork bank has too little space, and the mono has none. */
+    __attribute__((section(".media_workspace"),aligned(32)));
+#endif
+_Static_assert(sizeof pages<=9000u,"Files page cache exceeds its reservation");
 #if LINNET_TARGET_NUMBER==25u && defined(LINNET_COVERFLOW_PACKED)
 uint32_t ln_files_cache_maximum_bytes(void){return 512u*sizeof(struct cached_page);}
 #endif
-#if defined(LINNET_SOC_PP5022)
+#if defined(LINNET_SOC_PP5022) && defined(LINNET_COVERFLOW)
 static struct cached_page *page_at(uint32_t i){return i<2u?&pages.page[i]:pages.extra+(i-2u);}
 static uint32_t page_count(void){return 2u+pages.extra_count;}
 static void pages_sync(void){
@@ -170,15 +174,13 @@ static bool pages_folder(uint32_t record,struct ln_fat32_file*out){
     }}
     return false;
 }
-#else
-static void pages_clear(void){}
-static void pages_save(void){}
-static bool pages_load(void){return false;}
-static bool pages_folder(uint32_t record,struct ln_fat32_file*out){(void)record;(void)out;return false;}
-#endif
 #if !defined(LINNET_PROFILE_RELEASE)
 static struct {uint32_t started,last_us,reads,bytes,loads;bool measuring;} timing;
 static void begin_timing(void){if(!timing.measuring){timing.started=ln_time_us();timing.reads=timing.bytes=0;timing.measuring=true;}}
+static void finish_timing(void){
+    if(!timing.measuring)return;
+    timing.last_us=ln_time_us()-timing.started;++timing.loads;timing.measuring=false;
+}
 void ln_files_diagnostics(uint32_t words[16]){
     uint32_t values[16]={0x454c4946u,f.phase,f.view,f.depth,f.count,f.folder.page,f.folder.indexed,f.pending,
         f.validate,f.done,timing.last_us,timing.reads,timing.bytes,timing.loads,ln_time_us(),timing.measuring};
@@ -232,7 +234,8 @@ static void load_page(void){
     FILES_DIAG(begin_timing());
     f.count=f.validate=0;f.done=f.sector_loaded=false;f.lfn_sequence=0;f.message=0;f.view=DIRECTORY;
     f.cursor=f.folder.position;f.more=false;f.phase=f.folder.indexed?CATALOG_PAGE:LIVE;changed();
-    (void)pages_load();
+    /* A hit makes the rows ready during input, before the next frame paints. */
+    if(pages_load()){FILES_DIAG(finish_timing());}
 }
 static void live_folder(void){
     pages_clear();
@@ -359,9 +362,10 @@ static void choose_row(struct ln_ui_state*s,uint32_t row,bool info){
             if(audio.pending)audio_finish(false);else{live_folder();reset_selection(s,0);}
             return;
         }
+        FILES_DIAG(begin_timing());
         if(directory(row)&&ln_read_le32(record(row)+24)==0u&&pages_folder(f.folder.first+f.folder.page*ROWS+row,&f.chosen)){open_chosen(s);return;}
         f.leaf[0]='/';text(f.leaf+1,(const char*)record(row)+160,sizeof f.leaf-1u);
-        f.phase=ENTRY_OPEN;FILES_DIAG(begin_timing());
+        f.phase=ENTRY_OPEN;
     }else{
         f.chosen=f.rows.live[row].file;text(f.extension,f.rows.live[row].extension,sizeof f.extension);open_chosen(s);
     }
@@ -579,7 +583,7 @@ void ln_files_step(struct ln_ui_state*s){
     audio_advance(s);
     if(f.restoring&&f.phase==READY&&!f.validate&&scene(s)){f.restoring=false;s->selected=f.restore_row;ln_ui_refresh(s);}
     if(scene(s)&&f.drawn!=f.revision){f.drawn=f.revision;ln_ui_refresh(s);}
-    FILES_DIAG(if(timing.measuring&&f.phase==READY&&!f.pending&&!f.validate){timing.last_us=ln_time_us()-timing.started;++timing.loads;timing.measuring=false;});
+    FILES_DIAG(if(f.phase==READY&&!f.pending&&!f.validate)finish_timing());
     if(f.warming&&f.phase==READY&&!f.pending&&!f.validate)f.warming=f.warm_eligible=false;
 }
 bool ln_files_input(struct ln_ui_state*s,uint32_t kind,int32_t value){
