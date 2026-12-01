@@ -29,6 +29,8 @@ _GREEN_LOW = [(v & 28) << 3 for v in range(256)]
 _BLUE_LOW = [v >> 3 for v in range(256)]
 _RED_HIGH = [v & 248 for v in range(256)]
 _GREEN_HIGH = [v >> 5 for v in range(256)]
+_ROUND_5 = [((v * 31 + 127) // 255) << 3 for v in range(256)]
+_ROUND_RGB565 = _ROUND_5 + [((v * 63 + 127) // 255) << 2 for v in range(256)] + _ROUND_5
 FAT_PATH = re.compile(r'(?:/[A-Z0-9_]{1,8}(?:\.[A-Z0-9_]{1,3})?)+')
 PHOTO_CACHE_BYTES = 512 * 1024 * 1024
 PHOTO_CACHE_ENTRY_BYTES = 32 * 1024 * 1024
@@ -145,13 +147,16 @@ def _title(value):
     return value
 
 
-def _rgb565(image):
+def _rgb565(image, *, rounded=False):
     from PIL import Image, ImageChops
 
-    # Pack little-endian bytes through Pillow's C channel operations. Each
-    # addition combines disjoint bits, preserving exact truncation without
-    # dithering, rescaling or a Python operation for every output pixel.
-    red, green, blue = (image if image.mode == 'RGB' else image.convert('RGB')).split()
+    # The 160px album art format rounds channel levels. Photos truncate them.
+    # Pack each little-endian byte by adding its disjoint channel bits.
+    if image.mode != 'RGB':
+        image = image.convert('RGB')
+    if rounded:
+        image = image.point(_ROUND_RGB565)
+    red, green, blue = image.split()
     low = ImageChops.add(green.point(_GREEN_LOW), blue.point(_BLUE_LOW))
     high = ImageChops.add(red.point(_RED_HIGH), green.point(_GREEN_HIGH))
     return Image.merge('LA', (low, high)).tobytes()

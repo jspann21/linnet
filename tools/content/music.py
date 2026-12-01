@@ -234,13 +234,9 @@ def _cover_pixels_rgb(image, target):
         # Exact display renditions share one read and CRC. The home pane uses
         # 160px; the standard Now Playing layout copies the appended 112px.
         small = ImageOps.fit(original, (112, 112), method=Image.Resampling.LANCZOS)
-        def rounded_rgb565(cover):
-            return struct.pack(f'<{cover.width * cover.height}H', *[
-                ((r * 31 + 127) // 255) << 11 | ((g * 63 + 127) // 255) << 5 | (b * 31 + 127) // 255
-                for r, g, b in cover.getdata()])
-        pixels = rounded_rgb565(image) + rounded_rgb565(small)
+        pixels = _rgb565(image, rounded=True) + _rgb565(small, rounded=True)
         if target == 'classic6g-n25':
-            pixels += rounded_rgb565(ImageOps.fit(original, (126, 126), method=Image.Resampling.LANCZOS))
+            pixels += _rgb565(ImageOps.fit(original, (126, 126), method=Image.Resampling.LANCZOS), rounded=True)
         return pixels
     return _rgb565(image)
 
