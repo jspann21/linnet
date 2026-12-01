@@ -143,7 +143,7 @@ void ln_runtime_power_begin(void){
     busy=busy||video_requested||ln_video_active()||ln_video_pending();
 #endif
 #if defined(LINNET_PHOTOS)
-    busy=busy||ln_photos_active()||ln_photos_pending();
+    busy=busy||ln_photos_pending()||ln_photos_busy();
 #endif
 #if defined(LINNET_FILES)
     busy=busy||ln_files_pending();

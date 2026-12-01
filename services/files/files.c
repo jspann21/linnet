@@ -84,18 +84,21 @@ static void audio_remember(void){
     for(uint32_t i=0;i<f.depth;i++)audio.parents[i]=f.parents[i];
     audio.valid=true;audio.pending=audio.starting=false;
 }
-#if defined(LINNET_SOC_PP5022) && defined(LINNET_COVERFLOW)
+#if defined(LINNET_COVERFLOW) && (defined(LINNET_SOC_PP5022) || defined(LINNET_TARGET_CLASSIC6G_N25))
 /* Retain validated host pages and the live handles used to reach them. This
  * bounded reservation fits the unused tail of the existing artwork bank. */
 struct cached_page {struct folder folder;uint32_t rows,age;bool valid;uint8_t data[ROWS*RECORD];};
 static struct {
-    struct cached_page page[2],*extra;
-    uint32_t age,extra_count,extra_epoch;
+    struct cached_page page[2];uint32_t age;
+#if defined(LINNET_SOC_PP5022)
+    struct cached_page *extra;uint32_t extra_count,extra_epoch;
+#endif
 } pages __attribute__((section(".cover_high"),aligned(32)));
 _Static_assert(sizeof pages<=9000u,"Files page cache exceeds the artwork-bank allowance");
 #if LINNET_TARGET_NUMBER==25u && defined(LINNET_COVERFLOW_PACKED)
 uint32_t ln_files_cache_maximum_bytes(void){return 512u*sizeof(struct cached_page);}
 #endif
+#if defined(LINNET_SOC_PP5022)
 static struct cached_page *page_at(uint32_t i){return i<2u?&pages.page[i]:pages.extra+(i-2u);}
 static uint32_t page_count(void){return 2u+pages.extra_count;}
 static void pages_sync(void){
@@ -115,6 +118,11 @@ static void pages_sync(void){
     pages.extra=(struct cached_page*)memory;pages.extra_count=count;pages.extra_epoch=epoch;
     for(uint32_t i=0;i<count;++i)pages.extra[i].valid=false;
 }
+#else
+static struct cached_page *page_at(uint32_t i){return &pages.page[i];}
+static uint32_t page_count(void){return sizeof pages.page/sizeof pages.page[0];}
+static void pages_sync(void){}
+#endif
 static void pages_clear(void){pages_sync();for(uint32_t i=0;i<page_count();++i)page_at(i)->valid=false;pages.age=0;}
 static uint32_t pages_age(void){
     pages_sync();
@@ -446,9 +454,10 @@ void ln_files_step(struct ln_ui_state*s){
     /* Recovery can remount storage without leaving Files. Drain the old read
      * before dropping handles or reusing a directory buffer. */
     struct ln_fat32_file root;
-    if(!f.pending&&f.folder.file.epoch&&ln_storage_media_root(&root)&&f.folder.file.epoch!=root.epoch){
+    if(!f.pending&&f.folder.file.epoch&&(!ln_storage_media_root(&root)||f.folder.file.epoch!=root.epoch)){
         if(audio.pending)audio_finish(false);audio.valid=false;
         f.folder=(struct folder){0};f.depth=0;f.view=DIRECTORY;f.count=f.validate=0;
+        f.prepared_epoch=0;
         f.done=f.more=f.returning=f.replaying=f.restoring=false;f.message=0;pages_clear();
         for(uint32_t i=0;i<16u;++i)f.checkpoint_cluster[i]=0;
         f.active=f.warming=f.warm_eligible=false;
@@ -486,6 +495,7 @@ void ln_files_step(struct ln_ui_state*s){
         if(ln_storage_media_root(&root)&&f.folder.file.epoch!=root.epoch){f.folder=(struct folder){0};f.depth=0;f.view=DIRECTORY;
             f.count=f.validate=0;f.done=f.more=f.returning=false;f.message=0;
             for(uint32_t i=0;i<16u;++i)f.checkpoint_cluster[i]=0;pages_clear();}
+        if(!f.folder.file.epoch&&!ln_storage_startup_complete())return;
         f.active=true;if(!f.folder.file.epoch){if(!ln_storage_media_root(&f.folder.file)){fail("Storage unavailable");return;}
             text(f.folder.title,"Files",sizeof f.folder.title);f.phase=CATALOG_OPEN;FILES_DIAG(begin_timing());}
         else if(f.view==DIRECTORY){uint32_t row=f.returning?f.selected+(f.folder.page?1u:0u):s->selected;f.returning=false;
