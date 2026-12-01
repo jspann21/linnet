@@ -10,9 +10,19 @@
 /* USB MSC Bulk-Only Transport, one transparent SCSI direct-access LUN.
  * The filesystem owner must have quiesced before entering this exclusive loop. */
 enum { CBW, SEND, READ_WAIT, RECEIVE, WRITE_WAIT, FLUSH_WAIT, DISCARD, STATUS, STATUS_WAIT, INVALID };
-enum { WRITE_BUFFER_BYTES=LINNET_ATA_MAX_WRITE_SECTORS*512u, READ_BUFFER_BYTES=8192u,
-       USB_SEND_BYTES=16384u };
+enum { WRITE_BUFFER_BYTES=LINNET_ATA_MAX_WRITE_SECTORS*512u, USB_SEND_BYTES=16384u,
+#if defined(LINNET_IMAGE_OS) && !defined(LINNET_SRAM_MONITOR)
+       READ_BUFFER_BYTES=USB_SEND_BYTES
+#else
+       READ_BUFFER_BYTES=8192u
+#endif
+};
 static uint8_t buffer[WRITE_BUFFER_BYTES>READ_BUFFER_BYTES?WRITE_BUFFER_BYTES:READ_BUFFER_BYTES] __attribute__((aligned(32)));
+#if defined(LINNET_IMAGE_OS) && !defined(LINNET_SRAM_MONITOR)
+static uint8_t *read_buffer=buffer;
+#else
+#define read_buffer buffer
+#endif
 static uint8_t wrapper[31],status_bytes[13];
 static uint32_t state,tag,residue,length,position,lba,blocks,block_bytes,block_shift,scale,capacity;
 static uint32_t batch_blocks,write_batch_bytes;
@@ -35,9 +45,13 @@ static bool disk_request(enum ln_ata_op operation) {
         batch_blocks=(operation==LN_ATA_READ?READ_BUFFER_BYTES:write_batch_bytes)>>block_shift;
         if(batch_blocks>blocks)batch_blocks=blocks;
     }
-    return ln_ata_start(operation,operation==LN_ATA_READ || operation==LN_ATA_WRITE?(uint64_t)lba*scale:0,
-        transfer?batch_blocks*scale:0,
-        operation==LN_ATA_READ || operation==LN_ATA_WRITE?buffer:0,ln_time_us()+15000000u);
+    uint64_t sector=transfer?(uint64_t)lba*scale:0;
+    uint32_t sectors=transfer?batch_blocks*scale:0;
+#if defined(LINNET_IMAGE_OS) && !defined(LINNET_SRAM_MONITOR)
+    /* USB copies into its private TX buffer before the next ATA read. */
+    if(operation==LN_ATA_READ)read_buffer=ln_s5l_ata_disk_read_buffer(sector,sectors,buffer);
+#endif
+    return ln_ata_start(operation,sector,sectors,operation==LN_ATA_READ?read_buffer:transfer?buffer:0,ln_time_us()+15000000u);
 }
 static void reply(uint32_t bytes,uint32_t allocation) {
     if(!direction_in && residue){failure(5,0x24);return;}
@@ -171,7 +185,7 @@ static void step(void) {
     } else if(state==SEND) {
         uint32_t bytes=length-position;
         if(bytes>USB_SEND_BYTES)bytes=USB_SEND_BYTES;
-        if(!ln_s5l_usb_storage_write(buffer+position,bytes))return;
+        if(!ln_s5l_usb_storage_write((reading?read_buffer:buffer)+position,bytes))return;
         position+=bytes;residue-=bytes;
         if(position==length) {
             if(reading){blocks-=batch_blocks;lba+=batch_blocks;}

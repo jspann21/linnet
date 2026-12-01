@@ -1,5 +1,6 @@
 #include "hal/ata_media.h"
 #include "ata_pio.h"
+#include "disk_mode.h"
 #include "board.h"
 #include "registers.h"
 #if !defined(LINNET_SRAM_MONITOR)
@@ -39,6 +40,13 @@ static uint64_t physical_sector;
 static uint32_t physical_remaining,physical_done,physical_count,physical_deadline;
 #endif
 static bool physical_active;
+#if defined(LINNET_IMAGE_OS) && !defined(LINNET_SRAM_MONITOR)
+uint8_t *ln_s5l_ata_disk_read_buffer(uint64_t lba,uint32_t sectors,uint8_t *fallback){
+    if(!dma_enabled||sectors!=sizeof dma_buffer/512u||(lba&(physical_sectors-1u))||
+       (lba<0x10000000u&&sectors>0x10000000u-lba)||(ln_arm926_cache_control()&5u))return fallback;
+    return dma_buffer;
+}
+#endif
 static uint8_t *physical_data;
 static uint32_t physical_offset;
 enum { OFF,RESET_ON,RESET_OFF,SOFT_ON,SOFT_OFF,CONFIGURE,IDENTIFY,TRANSFER,FINISH,PIO_MODE,DMA_MODE,DMA_WAIT,STANDBY_FLUSH,LBA_PROBE };
@@ -276,7 +284,7 @@ static void step_io(uint32_t now) {
         if(operation==LN_ATA_READ){
             if(!ln_arm926_data_invalidate_range(dma_buffer,bytes)){finish(LN_ATA_IO);return;}
             extern void ln_memory_copy(void *,const void *,uint32_t);
-            ln_memory_copy(data+done*512u,dma_buffer,bytes);
+            if(data+done*512u!=dma_buffer)ln_memory_copy(data+done*512u,dma_buffer,bytes);
             info.sectors_read+=command_left-1u;
         }else info.sectors_written+=command_left-1u;
         done+=command_left-1u;sector+=command_left-1u;
