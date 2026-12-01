@@ -107,6 +107,7 @@ static bool decode(void) {
          * rail cycle. Its matched model, firmware, and capacity identify it. */
         if(!iflash)for(unsigned i=0;i<sizeof previous_serial;i++)if(info.serial[i]!=previous_serial[i])return false;
     }
+    bool keep_standby_power=false;
     /* The SRAM monitor does not remove the disk supply. Keep its media kind
      * conservative and leave the model fallback to persistent Boot and OS. */
 #if !defined(LINNET_SRAM_MONITOR)
@@ -120,8 +121,13 @@ static bool decode(void) {
         exact(info.model,"TOSHIBA MK1634GAL"))){
         info.media_kind=LN_ATA_MEDIA_ROTATING;info.rotation_rpm=4200;
     }
+    /* Samsung's 2009 Hard Disk Drive Product Guide lists this Spinpoint N3A
+     * at 3600 RPM. Cold power-on adds 1.2 s over an ATA standby wake. */
+    if(info.media_kind==LN_ATA_MEDIA_UNKNOWN&&exact(info.model,"SAMSUNG HS12YHA")){
+        info.media_kind=LN_ATA_MEDIA_ROTATING;info.rotation_rpm=3600;keep_standby_power=true;
+    }
 #endif
-    info.can_power_off=info.media_kind!=LN_ATA_MEDIA_UNKNOWN&&info.can_flush&&
+    info.can_power_off=!keep_standby_power&&info.media_kind!=LN_ATA_MEDIA_UNKNOWN&&info.can_flush&&
         (info.standby_supported||iflash);
     info.capabilities=info.lba48|(info.can_flush<<1)|(info.standby_supported<<2)|
         (info.apm_supported<<3)|(info.write_cache_enabled<<4);
