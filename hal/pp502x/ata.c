@@ -82,12 +82,12 @@ static bool recent_standby;
 static void hdd_idle_expire(uint32_t now) {
     if(recent_standby&&now-standby_started>=120000000u){
         recent_standby=false;hdd_idle_us=10000000u;
-        if(info.media_kind==LN_ATA_MEDIA_ROTATING)info.idle_timeout_us=hdd_idle_us;
+        if(info.media_kind!=LN_ATA_MEDIA_SOLID_STATE)info.idle_timeout_us=hdd_idle_us;
     }
 }
 static void hdd_wake(uint32_t now) {
     hdd_idle_expire(now);
-    if(info.media_kind==LN_ATA_MEDIA_ROTATING&&recent_standby){
+    if(recent_standby){
         hdd_idle_us=hdd_idle_us<30000000u?hdd_idle_us*2u:60000000u;
         info.idle_timeout_us=hdd_idle_us;
     }
@@ -197,13 +197,16 @@ static void finish(void) {
     if(operation==LN_ATA_FLUSH)write_dirty=false;
 #endif
     if(operation==LN_ATA_STANDBY){
-        if(info.media_kind==LN_ATA_MEDIA_ROTATING&&info.standby_supported){
+        if(info.media_kind!=LN_ATA_MEDIA_SOLID_STATE&&info.standby_supported){
             standby_started=ln_time_us();recent_standby=true;
         }
         if(info.standby_supported)info.sleeping=1;
         info.power_safe=info.can_power_off&&(info.standby_supported||info.can_flush);
     }
-    else if(operation==LN_ATA_WAKE||operation==LN_ATA_READ||operation==LN_ATA_WRITE)info.sleeping=0;
+    else if(operation==LN_ATA_WAKE||operation==LN_ATA_READ||operation==LN_ATA_WRITE){
+        if(info.sleeping&&recent_standby)hdd_wake(ln_time_us());
+        info.sleeping=0;
+    }
     result=(struct ln_ata_result){LN_ATA_OK,done};result_ready=true;info.busy=0;phase=IDLE;
 }
 static bool identify_valid(void) {
@@ -257,12 +260,9 @@ static bool identify_valid(void) {
     info.standby_supported=commands_valid&&enabled_valid&&(identify[82]&identify[85]&8u);
     info.apm_supported=commands_valid&&(identify[83]&8u);
     info.write_cache_enabled=commands_valid&&enabled_valid&&(identify[82]&identify[85]&32u);
-    /* A fallback model classification improves diagnostics and policy timing,
-     * but does not by itself authorize rail removal.  Keep that dependent on
-     * an ATA-native media claim (or the separately handled exact iFlash case). */
+    /* Spindle statistics and measured latency do not authorize rail removal. */
     info.can_power_off=identify_media_known&&info.standby_supported;
-    info.idle_timeout_us=info.media_kind==LN_ATA_MEDIA_SOLID_STATE?5000000u:
-        info.media_kind==LN_ATA_MEDIA_ROTATING?hdd_idle_us:10000000u;
+    info.idle_timeout_us=info.media_kind==LN_ATA_MEDIA_SOLID_STATE?5000000u:hdd_idle_us;
     info.wake_timeout_us=30000000u;
     info.can_flush=((identify[83]&0xc000u)==0x4000u&&(identify[83]&0x3000u))||
         (identify[80]!=0xffffu&&(identify[80]&0x7fe0u));
@@ -326,6 +326,7 @@ static void init_complete(void){
         info.media_kind=LN_ATA_MEDIA_ROTATING;info.idle_timeout_us=hdd_idle_us;
     }
 #endif
+    if(recent_standby)hdd_wake(ln_time_us());
     info.initializing=0;info.initialized=1;phase=IDLE;
 }
 #if ATA_PROBE_SPINDLE
@@ -389,15 +390,14 @@ bool ln_ata_power_off(void) {
 }
 bool ln_ata_power_on(uint32_t now) {
     if(info.powered||info.busy||info.initializing||result_ready||!info.sectors)return false;
-    hdd_wake(now);++info.spinups;ln_ata_recover(now);return true;
+    ++info.spinups;ln_ata_recover(now);return true;
 }
 static void transfer_begin(enum ln_ata_op op,uint64_t lba,uint32_t sectors,uint8_t *bytes){
 #if ATA_READ_DMA
     bool dma_transfer=dma_enabled&&op==LN_ATA_READ;
 #if defined(LINNET_SOC_PP5022) || LINNET_TARGET_NUMBER == 98
-    /* Negotiated DMA applies to flash adapters regardless of model string.
-     * Keep known rotating drives on their faster established PIO write path. */
-    if(dma_enabled&&op==LN_ATA_WRITE&&info.media_kind!=LN_ATA_MEDIA_ROTATING)dma_transfer=true;
+    /* Enable write DMA on identified flash. Legacy disks may omit RPM. */
+    if(dma_enabled&&op==LN_ATA_WRITE&&info.media_kind==LN_ATA_MEDIA_SOLID_STATE)dma_transfer=true;
 #endif
     if(dma_transfer&&sectors>sizeof(dma_buffer)/512u)
         sectors=sizeof(dma_buffer)/512u;
@@ -463,7 +463,7 @@ bool ln_ata_start(enum ln_ata_op op,uint64_t lba,uint32_t sectors,uint8_t *bytes
     if(!data&&(sectors||bytes))return false;
     if(op==LN_ATA_WRITE&&!info.can_flush)return false;
     if(op==LN_ATA_WAKE||data)info.power_safe=0;
-    if(info.sleeping&&(op==LN_ATA_WAKE||data)){hdd_wake(now);++info.spinups;}
+    if(info.sleeping&&(op==LN_ATA_WAKE||data))++info.spinups;
     operation=op;buffer=bytes;count=sectors;done=0;request_lba=lba;deadline=limit;info.busy=1;
     CONTROL=2u;SELECT=0xe0u;settle();
     if(!data){

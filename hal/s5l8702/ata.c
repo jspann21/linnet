@@ -137,8 +137,7 @@ static bool decode(void) {
          * rail cycle. Its matched model, firmware, and capacity identify it. */
         if(!iflash)for(unsigned i=0;i<sizeof previous_serial;i++)if(info.serial[i]!=previous_serial[i])return false;
     }
-    info.can_power_off=(reported_media||info.media_kind==LN_ATA_MEDIA_ROTATING)&&info.can_flush&&
-        (info.standby_supported||iflash);
+    info.can_power_off=reported_media&&info.can_flush&&(info.standby_supported||iflash);
 #if defined(LINNET_IMAGE_OS) && !defined(LINNET_SRAM_MONITOR)
     /* Reuse measured media type only after revalidating this same drive. Its
      * statistics do not grant rail-off permission or specify an RPM. */

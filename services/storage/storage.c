@@ -219,12 +219,12 @@ static int sectors_io(void *context,enum ln_fat32_io operation,uint64_t lba,uint
     (void)context;
     if(!pending){
         uint32_t deadline=ln_time_us()+ln_block_request_timeout();
-        /* Small hard-disk batches retain sequential read-ahead. Flash and
+        /* Small reads from slow media benefit from sequential read-ahead. Flash and
          * larger streams transfer directly without an intermediate copy. */
         struct ln_ata_state device;ln_ata_state_snapshot(&device);
         bool submitted=operation==LN_FAT32_WRITE?
             ln_block_submit(LN_BLOCK_WRITE,lba,sectors,buffer,generation,deadline,&request):
-            sectors<=8u&&device.media_kind==LN_ATA_MEDIA_ROTATING?
+            sectors<=8u&&ln_block_slow_media_access(device.media_kind)?
             ln_block_submit_read(lba,sectors,buffer,generation,deadline,media_read_ahead,&request):
             ln_block_submit_direct_read(lba,sectors,buffer,generation,deadline,&request);
         if(!submitted)return -1;
@@ -371,7 +371,7 @@ bool ln_storage_mounted(void){return phase==6&&volume.mounted;}
 #if defined(LINNET_TARGET_VIDEO5G_M25) && defined(LINNET_IMAGE_OS)
 static bool resident_ready(struct ln_resident_media *r){
     struct ln_ata_state device;ln_ata_state_snapshot(&device);
-    if(device.media_kind!=LN_ATA_MEDIA_ROTATING||!ln_storage_mounted()||volume.mounted!=1u||
+    if(!ln_block_slow_media_access(device.media_kind)||!ln_storage_mounted()||volume.mounted!=1u||
        ln_storage_busy()||pending||media_owner||fixed_owner||media_wake_ticket){
         ln_resident_end(r);r->failure=64u;return false;
     }
@@ -395,7 +395,7 @@ int ln_storage_resident_read(const struct ln_resident_media *r,const struct ln_f
 #endif
 int ln_storage_media_realtime(bool active){
     struct ln_ata_state device;ln_ata_state_snapshot(&device);
-    media_realtime=active&&device.media_kind==LN_ATA_MEDIA_ROTATING;
+    media_realtime=active&&ln_block_slow_media_access(device.media_kind);
     if(!media_realtime){media_realtime_wake_requested=false;return 1;}
     struct ln_block_info block;ln_block_snapshot(&block);
     if(!ln_storage_mounted()||device.failed||block.quarantined)return -1;
@@ -414,7 +414,7 @@ void ln_storage_music_activity(uint32_t intents){
         music_boundary=music_wake_requested=false;return;
     }
     struct ln_ata_state device;ln_ata_state_snapshot(&device);
-    music_boundary=ln_block_buffer_music(device.media_kind);
+    music_boundary=ln_block_slow_media_access(device.media_kind);
 #if defined(LINNET_TARGET_VIDEO5G_M25) && defined(LINNET_IMAGE_OS)
     music_boundary=music_boundary||(device.media_kind==LN_ATA_MEDIA_SOLID_STATE&&
         (intents&LN_STORAGE_MUSIC_PREPARE));
@@ -432,7 +432,7 @@ void ln_storage_music_activity(uint32_t intents){
 #if defined(LINNET_TARGET_VIDEO5G_M25) && defined(LINNET_IMAGE_OS)
 int ln_storage_music_disk_ready(void){
     struct ln_ata_state device;ln_ata_state_snapshot(&device);
-    if(device.media_kind==LN_ATA_MEDIA_UNKNOWN&&!ln_block_buffer_music(device.media_kind))return 1;
+    if(device.media_kind==LN_ATA_MEDIA_UNKNOWN&&!ln_block_slow_media_access(device.media_kind))return 1;
     struct ln_block_info block;ln_block_snapshot(&block);
     if(!ln_storage_mounted()||device.failed||block.quarantined)return -1;
     if(device.initialized&&device.powered&&!device.sleeping&&!device.initializing&&!block.power_transition)return 1;
@@ -685,8 +685,8 @@ static int storage_quiesce(bool image_handoff){
 #if defined(LINNET_SOC_PP5022) && defined(LINNET_IMAGE_BOOT)
     if(image_handoff){
         struct ln_ata_state media;ln_ata_state_snapshot(&media);
-        /* The OS will mount the same rotating disk immediately after handoff. */
-        keep_awake=media.media_kind==LN_ATA_MEDIA_ROTATING;
+        /* The OS mounts the same disk immediately. Older disks can omit RPM. */
+        keep_awake=media.media_kind!=LN_ATA_MEDIA_SOLID_STATE&&media.can_flush;
     }
 #else
     (void)image_handoff;

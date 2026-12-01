@@ -388,7 +388,7 @@ static bool cache_supported(struct player_slot *s){
         ((m4a||direct)&&s->decoder.kind==LN_DEC_AAC_M4A&&s->decoder.opened);
     if(!eligible)return false;
     struct ln_ata_state media;ln_ata_state_snapshot(&media);
-    if(ln_block_buffer_music(media.media_kind))return true;
+    if(ln_block_slow_media_access(media.media_kind))return true;
     s->cache_wait_latency=media.media_kind==LN_ATA_MEDIA_UNKNOWN;
     return false;
 }
@@ -785,7 +785,7 @@ static void player_advance(void){
     struct player_slot *current=&slots[audible];
     if((current->cache_pending&&io_owner!=current)||
        (current->cache_wait_latency&&!io_owner&&current->phase!=SLOT_EOF&&
-        ln_block_buffer_music(LN_ATA_MEDIA_UNKNOWN)&&
+        ln_block_slow_media_access(LN_ATA_MEDIA_UNKNOWN)&&
         (!audio.playing||audio.queued>=ln_player_background_frames(audio.rate))))
         activate_cache(current);
     if((pause_requested||state.phase==LN_PLAYER_PAUSE)&&io_owner==current&&current->cache_enabled)
@@ -852,7 +852,7 @@ static void player_advance(void){
 #if defined(LINNET_SOC_PP5020)
             /* Fourth-generation flash keeps its normal rate-change startup. */
             struct ln_ata_state media;ln_ata_state_snapshot(&media);
-            if(ln_block_buffer_music(media.media_kind))
+            if(ln_block_slow_media_access(media.media_kind))
 #endif
             prime_frames=prefetch_frames(s->rate);
         }

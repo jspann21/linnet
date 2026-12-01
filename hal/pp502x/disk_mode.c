@@ -291,8 +291,8 @@ _Noreturn void ln_pp_disk_mode(const char *serial,uint32_t sector_bytes,bool wri
         ln_pp_ata_disk_mode_buffer():
         (uint8_t *)ln_platform_uncached_address((uintptr_t)fallback_buffer);
 #endif
-    write_batch_bytes=drive.media_kind==LN_ATA_MEDIA_ROTATING?
-        LINNET_ATA_MAX_SECTORS*512u:WRITE_BUFFER_BYTES;
+    write_batch_bytes=drive.media_kind==LN_ATA_MEDIA_SOLID_STATE?
+        WRITE_BUFFER_BYTES:LINNET_ATA_MAX_SECTORS*512u;
     if(write_batch_bytes>BUFFER_BYTES)
         write_batch_bytes=BUFFER_BYTES;
 #if (defined(LINNET_SOC_PP5022) || defined(LINNET_TARGET_IPOD4G_Q21) || LINNET_TARGET_NUMBER == 98) && defined(LINNET_IMAGE_OS)

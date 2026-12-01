@@ -85,48 +85,48 @@ static bool idle_allowed,idle_retry_active,music_playing;
 static uint32_t power_task,last_activity,standby_at,idle_retry_at;
 static struct ln_block_info metrics;
 #if defined(LINNET_IMAGE_OS)
-static struct music_latency {
+static struct read_latency {
     uint64_t previous_end;
     uint32_t seek_history,wake_id,last_poll,observed_us;
-    bool measuring,after_wake,buffer;
-} music_latency;
+    bool measuring,after_wake,slow;
+} read_latency;
 
-static void forget_music_access(void){
-    music_latency.previous_end=0;music_latency.wake_id=0;
-    music_latency.measuring=music_latency.after_wake=false;
+static void forget_read_timing(void){
+    read_latency.previous_end=0;read_latency.wake_id=0;
+    read_latency.measuring=read_latency.after_wake=false;
 }
 /* Learn only from completed physical reads. Queue time, cache hits and
  * retry/reset delays do not describe the cost of reading this medium. */
-static void observe_music_read(const struct slot *s,uint32_t status,uint32_t transferred){
-    if(!music_latency.measuring){
-        if(status!=LN_ATA_OK||s->canceled)forget_music_access();
-        else if(s->id==music_latency.wake_id&&s->op==LN_BLOCK_WAKE){
-            music_latency.wake_id=0;music_latency.after_wake=true;
+static void observe_read_latency(const struct slot *s,uint32_t status,uint32_t transferred){
+    if(!read_latency.measuring){
+        if(status!=LN_ATA_OK||s->canceled)forget_read_timing();
+        else if(s->id==read_latency.wake_id&&s->op==LN_BLOCK_WAKE){
+            read_latency.wake_id=0;read_latency.after_wake=true;
         }
         return;
     }
-    music_latency.measuring=false;
-    bool woke=music_latency.wake_id==s->id;
-    music_latency.wake_id=0;
-    uint64_t end=music_latency.previous_end;music_latency.previous_end=0;
+    read_latency.measuring=false;
+    bool woke=read_latency.wake_id==s->id;
+    read_latency.wake_id=0;
+    uint64_t end=read_latency.previous_end;read_latency.previous_end=0;
     if(active_retry||status!=LN_ATA_OK||transferred!=active_sectors)return;
     for(uint32_t i=0;i<active_count;i++)if(slots[active_slots[i]].canceled)return;
-    music_latency.previous_end=s->lba+active_sectors;
+    read_latency.previous_end=s->lba+active_sectors;
     if(active_sectors>8u)return;
     if(woke){
         /* Some drives finish IDLE IMMEDIATE before the first data arrives. */
-        if(music_latency.observed_us>=250000u)music_latency.buffer=true;
+        if(read_latency.observed_us>=250000u)read_latency.slow=true;
     }else if(end&&(s->lba>end?s->lba-end:end-s->lba)>=2048u){
-        uint32_t hits=music_latency.seek_history<<1|(music_latency.observed_us>=8000u);
-        music_latency.seek_history=hits;
+        uint32_t hits=read_latency.seek_history<<1|(read_latency.observed_us>=8000u);
+        read_latency.seek_history=hits;
         hits&=hits-1u;
-        if(hits&(hits-1u))music_latency.buffer=true;
+        if(hits&(hits-1u))read_latency.slow=true;
     }
 }
 #endif
-bool ln_block_buffer_music(uint32_t media_kind){
+bool ln_block_slow_media_access(uint32_t media_kind){
 #if defined(LINNET_IMAGE_OS)
-    if(media_kind==LN_ATA_MEDIA_UNKNOWN)return music_latency.buffer;
+    if(media_kind==LN_ATA_MEDIA_UNKNOWN)return read_latency.slow;
 #endif
     return media_kind==LN_ATA_MEDIA_ROTATING;
 }
@@ -330,7 +330,7 @@ void ln_block_init(uint32_t now) {
     barrier_failed=false;window_first=window_count=0;
     idle_allowed=idle_retry_active=music_playing=false;power_task=standby_at=idle_retry_at=0;last_activity=now;
 #if defined(LINNET_IMAGE_OS)
-    music_latency=(struct music_latency){0};
+    read_latency=(struct read_latency){0};
 #endif
 #if !defined(LINNET_PROFILE_RELEASE)
     injected=active_fault=0;perf=(struct block_performance){0};
@@ -395,7 +395,7 @@ static void active_complete(uint32_t status,uint32_t transferred) {
     last_activity=ln_time_us();standby_at=0;
     struct slot *first=&slots[active_slots[0]];
 #if defined(LINNET_IMAGE_OS)
-    observe_music_read(first,status,transferred);
+    observe_read_latency(first,status,transferred);
 #endif
 #if defined(LINNET_EXTENDED_RAM) && defined(LINNET_IMAGE_OS)
     if(status==LN_ATA_OK&&first->op==LN_BLOCK_READ&&!first->canceled&&transferred==active_sectors)
@@ -444,12 +444,12 @@ static void step_inner(uint32_t now) {
     ln_ata_step(now);
     struct ln_ata_state device;ln_ata_state_snapshot(&device);
 #if defined(LINNET_IMAGE_OS)
-    if(music_latency.measuring){
+    if(read_latency.measuring){
         /* Ignore gaps in executive service; an unpolled command may already
          * have finished. Normal ATA progress is polled at 100 us. */
-        uint32_t gap=now-music_latency.last_poll;
-        if(gap<=2000u)music_latency.observed_us+=gap;
-        music_latency.last_poll=now;
+        uint32_t gap=now-read_latency.last_poll;
+        if(gap<=2000u)read_latency.observed_us+=gap;
+        read_latency.last_poll=now;
     }
 #endif
     /* Expire queued requests even during a slow disk reset. */
@@ -466,14 +466,14 @@ static void step_inner(uint32_t now) {
         if(!ln_ata_take(&power_result))return;
         uint32_t finished_task=power_task;power_task=0;
 #if defined(LINNET_IMAGE_OS)
-        if(finished_task==3u&&music_latency.measuring){
-            music_latency.measuring=false;
+        if(finished_task==3u&&read_latency.measuring){
+            read_latency.measuring=false;
             int pending=oldest(QUEUED);
-            if(power_result.status!=LN_ATA_OK||pending<0||slots[pending].id!=music_latency.wake_id)
-                forget_music_access();
-            else if(music_latency.observed_us>=250000u)music_latency.buffer=true;
+            if(power_result.status!=LN_ATA_OK||pending<0||slots[pending].id!=read_latency.wake_id)
+                forget_read_timing();
+            else if(read_latency.observed_us>=250000u)read_latency.slow=true;
         }
-        if(finished_task==1u||power_result.status!=LN_ATA_OK)forget_music_access();
+        if(finished_task==1u||power_result.status!=LN_ATA_OK)forget_read_timing();
 #endif
         if(power_result.status!=LN_ATA_OK){
             ++metrics.idle_failures;idle_retry_at=now+5000000u;idle_retry_active=true;invalidate_cache();
@@ -583,7 +583,7 @@ static void step_inner(uint32_t now) {
 #endif
     if(!device.powered){
 #if defined(LINNET_IMAGE_OS)
-        forget_music_access();
+        forget_read_timing();
 #endif
         /* ATA re-identification checks the same media before new reads. A
          * successful idle wake preserves clean pages; failures discard them. */
@@ -593,15 +593,15 @@ static void step_inner(uint32_t now) {
     }
     if(device.sleeping){
 #if defined(LINNET_IMAGE_OS)
-        forget_music_access();
+        forget_read_timing();
 #endif
         if(ln_ata_start(LN_ATA_WAKE,0,0,0,s->deadline)){
             power_task=3u;
 #if defined(LINNET_IMAGE_OS)
-            if(!music_latency.buffer&&device.media_kind==LN_ATA_MEDIA_UNKNOWN&&
+            if(!read_latency.slow&&device.media_kind==LN_ATA_MEDIA_UNKNOWN&&
                (s->op==LN_BLOCK_READ||s->op==LN_BLOCK_WAKE)){
-                music_latency.wake_id=s->id;
-                music_latency.last_poll=now;music_latency.observed_us=0;music_latency.measuring=true;
+                read_latency.wake_id=s->id;
+                read_latency.last_poll=now;read_latency.observed_us=0;read_latency.measuring=true;
             }
 #endif
         }
@@ -615,7 +615,7 @@ static void step_inner(uint32_t now) {
     if(s->op==LN_BLOCK_WRITE)copy(transfer,s->data,s->sectors*512u);
     if((s->op==LN_BLOCK_READ||s->op==LN_BLOCK_WRITE)&&!s->direct){
         uint32_t read_ahead=s->read_ahead;
-        uint32_t capacity=s->op==LN_BLOCK_READ&&device.media_kind==LN_ATA_MEDIA_ROTATING?
+        uint32_t capacity=s->op==LN_BLOCK_READ&&ln_block_slow_media_access(device.media_kind)?
             LN_BLOCK_READ_AHEAD_DEFAULT:8u;
         /* Start random access with the existing small window. Expand only at
          * the end of a resident run; exact-sector callers keep their ceiling. */
@@ -661,14 +661,14 @@ static void step_inner(uint32_t now) {
 #endif
     if(!issue())active_complete(LN_ATA_IO,0);
 #if defined(LINNET_IMAGE_OS)
-    else if(!music_latency.buffer&&device.media_kind==LN_ATA_MEDIA_UNKNOWN){
+    else if(!read_latency.slow&&device.media_kind==LN_ATA_MEDIA_UNKNOWN){
         if(s->op==LN_BLOCK_READ){
-            if(music_latency.after_wake){
-                music_latency.wake_id=s->id;music_latency.after_wake=false;
+            if(read_latency.after_wake){
+                read_latency.wake_id=s->id;read_latency.after_wake=false;
             }
-            if(s->id!=music_latency.wake_id)music_latency.observed_us=0;
-            music_latency.last_poll=now;music_latency.measuring=true;
-        }else if(s->op!=LN_BLOCK_WAKE||s->id!=music_latency.wake_id)forget_music_access();
+            if(s->id!=read_latency.wake_id)read_latency.observed_us=0;
+            read_latency.last_poll=now;read_latency.measuring=true;
+        }else if(s->op!=LN_BLOCK_WAKE||s->id!=read_latency.wake_id)forget_read_timing();
     }
 #endif
 }
@@ -804,7 +804,7 @@ static int quiesce(uint32_t now,uint32_t limit,bool keep_awake) {
     if(!quiesce_state){
         if((int32_t)(limit-now)<=0||limit-now>30000000u)return -1;
 #if defined(LINNET_IMAGE_OS)
-        forget_music_access();
+        forget_read_timing();
 #endif
         frozen=true;quiesce_state=1;quiesce_deadline=limit;
 #if defined(LINNET_EXTENDED_RAM) && defined(LINNET_IMAGE_OS)
@@ -831,7 +831,7 @@ bool ln_block_recover(uint32_t now) {
     frozen=barrier_failed=quiesce_keep_awake=false;
     standby_at=0;last_activity=now;idle_retry_active=false;
 #if defined(LINNET_IMAGE_OS)
-    music_latency=(struct music_latency){0};
+    read_latency=(struct read_latency){0};
 #endif
     window_first=window_count=0;ln_ata_recover(now);return true;
 }
