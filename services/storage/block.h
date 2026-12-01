@@ -56,6 +56,7 @@ void ln_block_snapshot(struct ln_block_info *out);
 uint32_t ln_block_next_deadline(uint32_t now);
 /* The filesystem owner withdraws idle permission during mount/transactions. */
 void ln_block_allow_idle(bool allowed,bool music_playing);
+bool ln_block_buffer_music(uint32_t media_kind);
 uint32_t ln_block_request_timeout(void);
 /* Stops acceptance immediately. Existing requests drain in FIFO order.
  * Returns0pending,1flush plus supported standby proved,-1failed; call repeatedly until terminal.

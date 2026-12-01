@@ -414,8 +414,7 @@ void ln_storage_music_activity(uint32_t intents){
         music_boundary=music_wake_requested=false;return;
     }
     struct ln_ata_state device;ln_ata_state_snapshot(&device);
-    music_boundary=device.media_kind==LN_ATA_MEDIA_ROTATING&&
-        (intents&(LN_STORAGE_MUSIC_BOUNDARY|LN_STORAGE_MUSIC_PREPARE));
+    music_boundary=ln_block_buffer_music(device.media_kind);
 #if defined(LINNET_TARGET_VIDEO5G_M25) && defined(LINNET_IMAGE_OS)
     music_boundary=music_boundary||(device.media_kind==LN_ATA_MEDIA_SOLID_STATE&&
         (intents&LN_STORAGE_MUSIC_PREPARE));
@@ -433,7 +432,7 @@ void ln_storage_music_activity(uint32_t intents){
 #if defined(LINNET_TARGET_VIDEO5G_M25) && defined(LINNET_IMAGE_OS)
 int ln_storage_music_disk_ready(void){
     struct ln_ata_state device;ln_ata_state_snapshot(&device);
-    if(device.media_kind==LN_ATA_MEDIA_UNKNOWN)return 1;
+    if(device.media_kind==LN_ATA_MEDIA_UNKNOWN&&!ln_block_buffer_music(device.media_kind))return 1;
     struct ln_block_info block;ln_block_snapshot(&block);
     if(!ln_storage_mounted()||device.failed||block.quarantined)return -1;
     if(device.initialized&&device.powered&&!device.sleeping&&!device.initializing&&!block.power_transition)return 1;

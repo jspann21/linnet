@@ -5,7 +5,7 @@
 #if defined(LINNET_IMAGE_OS)
 #include "linnet_target.h"
 #endif
-#if defined(LINNET_IMAGE_OS) && (defined(LINNET_SOC_PP5022) || defined(LINNET_TARGET_CLASSIC6G_N25))
+#if defined(LINNET_IMAGE_OS) && LINNET_STAGE_CAPACITY >= 0x800000u
 #define LINNET_PLAYER_COMPRESSED_CACHE 1
 #endif
 struct ln_dsp_config;

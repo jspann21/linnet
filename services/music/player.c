@@ -1,6 +1,7 @@
 #include "services/music/player.h"
 #include "services/music/decoder.h"
 #include "services/storage/storage.h"
+#include "services/storage/block.h"
 #include "services/audio/dsp.h"
 #include "hal/api/audio.h"
 #include "hal/api/ata.h"
@@ -44,6 +45,7 @@ struct player_slot {
     struct player_table_cache tables[2];
     uint32_t cache_current;
     bool cache_enabled,cache_initial,cache_pending,cache_pause_canceling,cache_codec_checked,cache_demand_pending;
+    bool cache_wait_latency;
 #endif
 };
 static struct player_slot slots[LINNET_DECODER_SLOTS];
@@ -111,7 +113,7 @@ uint32_t ln_player_background_frames(uint32_t rate){
     return frames;
 }
 static uint32_t startup_frames(uint32_t rate){
-    struct ln_ata_info media;ln_ata_snapshot(&media);
+    struct ln_ata_state media;ln_ata_state_snapshot(&media);
     if(media.media_kind!=LN_ATA_MEDIA_SOLID_STATE)return ln_player_background_frames(rate);
     /* Flash does not need the disk-seek runway before its first audible PCM.
      * Keep the larger background threshold so decoding still fills ahead of
@@ -190,8 +192,7 @@ uint8_t *ln_player_art_memory(uint32_t *bytes){
 #if defined(LINNET_EXTENDED_RAM)
     uint32_t extra_bytes;if(ln_platform_extended_memory(&extra_bytes))return 0;
 #endif
-    /* Only rotating media enables these compressed windows. Preserve any
-     * already admitted cache owner if classification ever changes. */
+    /* Preserve an admitted music window when lending STAGE to artwork. */
     for(uint32_t i=0;i<2u;i++)if(slots[i].cache_enabled||slots[i].cache_pending)return 0;
     uint32_t end=LINNET_STAGE_CAPACITY-(LINNET_AUDIO_RING_FRAMES+1152u)*4u;
     if(end<=0x38000u)return 0;
@@ -365,13 +366,14 @@ static int read_media(void *context,uint64_t offset,uint8_t *buffer,uint32_t len
 static void clear_slot(struct player_slot *s){
     ln_decoder_close(&s->decoder);s->phase=SLOT_EMPTY;s->buffered=0;
 #if defined(LINNET_PLAYER_COMPRESSED_CACHE)
-    s->cache_enabled=s->cache_pending=s->cache_pause_canceling=s->cache_demand_pending=false;
+    s->cache_enabled=s->cache_pending=s->cache_pause_canceling=s->cache_demand_pending=s->cache_wait_latency=false;
     s->cache[0].filling=s->cache[1].filling=false;
     for(uint32_t i=0;i<2u;i++)s->tables[i]=(struct player_table_cache){0};
 #endif
 }
 #if defined(LINNET_PLAYER_COMPRESSED_CACHE)
-static bool cache_supported(const struct player_slot *s){
+static bool cache_supported(struct player_slot *s){
+    s->cache_wait_latency=false;
     const char *name=s->path;
     uint32_t n=0;while(name[n])++n;
     bool mp3=n>=4u&&name[n-4u]=='.'&&
@@ -385,8 +387,10 @@ static bool cache_supported(const struct player_slot *s){
     bool eligible=mp3||(direct&&s->decoder.kind==LN_DEC_MP3)||
         ((m4a||direct)&&s->decoder.kind==LN_DEC_AAC_M4A&&s->decoder.opened);
     if(!eligible)return false;
-    struct ln_ata_info media;ln_ata_snapshot(&media);
-    return media.media_kind==LN_ATA_MEDIA_ROTATING;
+    struct ln_ata_state media;ln_ata_state_snapshot(&media);
+    if(ln_block_buffer_music(media.media_kind))return true;
+    s->cache_wait_latency=media.media_kind==LN_ATA_MEDIA_UNKNOWN;
+    return false;
 }
 static void activate_cache(struct player_slot *s){
     if(io_owner==s){s->cache_pending=true;return;}
@@ -407,7 +411,7 @@ static bool start_slot(struct player_slot *s,const char *name,uint64_t expected,
     s->expected=expected;s->initial=position;s->position_base=0;s->submitted=0;s->token=token;
     s->generation=generation();s->buffered=0;s->rate=0;s->seek_initial=position!=0;
 #if defined(LINNET_PLAYER_COMPRESSED_CACHE)
-    s->cache_enabled=s->cache_pending=s->cache_pause_canceling=s->cache_codec_checked=s->cache_demand_pending=false;
+    s->cache_enabled=s->cache_pending=s->cache_pause_canceling=s->cache_codec_checked=s->cache_demand_pending=s->cache_wait_latency=false;
     s->cache_initial=true;s->cache_current=1u;
     for(uint32_t i=0;i<2u;++i)s->cache[i]=(struct player_cache_window){0};
     for(uint32_t i=0;i<2u;++i)s->tables[i]=(struct player_table_cache){0};
@@ -778,16 +782,20 @@ static void player_advance(void){
     struct ln_audio_status audio={0};
     if(audio_ready){ln_audio_snapshot(&audio);refresh(&audio);if(audio.fault){fail(12);return;}}
 #if defined(LINNET_PLAYER_COMPRESSED_CACHE)
-    if(slots[audible].cache_pending&&io_owner!=&slots[audible])activate_cache(&slots[audible]);
-    struct player_slot *paused=&slots[audible];
-    if((pause_requested||state.phase==LN_PLAYER_PAUSE)&&io_owner==paused&&paused->cache_enabled)
-        paused->cache_pause_canceling=true;
-    if(paused->cache_pause_canceling){
-        if(io_owner==paused){
+    struct player_slot *current=&slots[audible];
+    if((current->cache_pending&&io_owner!=current)||
+       (current->cache_wait_latency&&!io_owner&&current->phase!=SLOT_EOF&&
+        ln_block_buffer_music(LN_ATA_MEDIA_UNKNOWN)&&
+        (!audio.playing||audio.queued>=ln_player_background_frames(audio.rate))))
+        activate_cache(current);
+    if((pause_requested||state.phase==LN_PLAYER_PAUSE)&&io_owner==current&&current->cache_enabled)
+        current->cache_pause_canceling=true;
+    if(current->cache_pause_canceling){
+        if(io_owner==current){
             ln_storage_media_cancel(io_owner->generation);
             if(!drain_canceled())return;
         }
-        paused->cache_pause_canceling=false;
+        current->cache_pause_canceling=false;
     }
 #endif
     if(state.phase==LN_PLAYER_PAUSE)return;
@@ -840,8 +848,14 @@ static void player_advance(void){
         uint32_t prime_frames=startup_frames(s->rate);
 #if defined(LINNET_PLAYER_COMPRESSED_CACHE)
         /* A drained rate change needs more runway for its first cold disk read. */
-        if(join_pending&&!join_gapless&&s->rate!=slots[audible].rate)
+        if(join_pending&&!join_gapless&&s->rate!=slots[audible].rate){
+#if defined(LINNET_SOC_PP5020)
+            /* Fourth-generation flash keeps its normal rate-change startup. */
+            struct ln_ata_state media;ln_ata_state_snapshot(&media);
+            if(ln_block_buffer_music(media.media_kind))
+#endif
             prime_frames=prefetch_frames(s->rate);
+        }
 #endif
         if(audio.queued>=prime_frames||s->phase==SLOT_EOF){
             if(!audio.queued){stop_player(false);return;}
