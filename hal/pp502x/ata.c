@@ -52,6 +52,8 @@ static uint8_t dma_buffer[ATA_DMA_BUFFER_BYTES] __attribute__((aligned(32)));
 static bool dma_enabled,dma_failed;
 static uint8_t dma_mode;
 static uint8_t *disk_read_buffer;
+static volatile uint32_t *dma_read_tail;
+static uint32_t dma_tail_marker;
 void ln_pp_ata_disk_read_buffer(uint8_t *bytes) { disk_read_buffer=bytes; }
 static uint8_t *dma_bytes(void){
     return (uint8_t *)ln_platform_uncached_address((uintptr_t)dma_buffer);
@@ -394,15 +396,17 @@ bool ln_ata_power_on(uint32_t now) {
     if(info.powered||info.busy||info.initializing||result_ready||!info.sectors)return false;
     ++info.spinups;ln_ata_recover(now);return true;
 }
-static void transfer_begin(enum ln_ata_op op,uint64_t lba,uint32_t sectors,uint8_t *bytes){
+static void transfer_begin(enum ln_ata_op op,uint64_t lba,uint32_t sectors,uint8_t *bytes,bool allow_dma){
 #if ATA_READ_DMA
-    bool dma_transfer=dma_enabled&&op==LN_ATA_READ;
+    bool dma_transfer=allow_dma&&dma_enabled&&op==LN_ATA_READ;
 #if defined(LINNET_SOC_PP5022) || LINNET_TARGET_NUMBER == 98
     /* Enable write DMA on identified flash. Legacy disks may omit RPM. */
-    if(dma_enabled&&op==LN_ATA_WRITE&&info.media_kind==LN_ATA_MEDIA_SOLID_STATE)dma_transfer=true;
+    if(allow_dma&&dma_enabled&&op==LN_ATA_WRITE&&info.media_kind==LN_ATA_MEDIA_SOLID_STATE)dma_transfer=true;
 #endif
     if(dma_transfer&&sectors>sizeof(dma_buffer)/512u)
         sectors=sizeof(dma_buffer)/512u;
+#else
+    (void)allow_dma;
 #endif
     transfer_operation=op;transfer_count=sectors;transfer_done=0;transfer_buffer=bytes;
     bool extended=lba+sectors>0x10000000u||sectors>256u;
@@ -428,6 +432,11 @@ static void transfer_begin(enum ln_ata_op op,uint64_t lba,uint32_t sectors,uint8
         IDE_DMA_CONTROL|=2u;
         R32(0xc3000408u)=sectors*512u-4u;
         uint8_t *dma_target=op==LN_ATA_READ && bytes==disk_read_buffer?bytes:dma_bytes();
+        if(op==LN_ATA_READ){
+            dma_read_tail=(volatile uint32_t *)(dma_target+sectors*512u-4u);
+            dma_tail_marker=0x593ed1a7u^(uint32_t)lba;
+            *dma_read_tail=dma_tail_marker;
+        }
         R32(0xc300040cu)=(uint32_t)(uintptr_t)dma_target;
         if(op==LN_ATA_READ)IDE_DMA_CONTROL|=8u;
         else IDE_DMA_CONTROL&=~8u;
@@ -449,11 +458,11 @@ static void transfer_next(void){
         edge_count=physical_sectors-edge_offset;if(edge_count>remaining)edge_count=remaining;
         /* Read the complete physical sector before returning a partial read
          * or changing just the requested bytes of a partial write. */
-        transfer_begin(LN_ATA_READ,lba-edge_offset,physical_sectors,scratch.bytes);
+        transfer_begin(LN_ATA_READ,lba-edge_offset,physical_sectors,scratch.bytes,true);
     }else{
         uint32_t sectors=remaining&~(physical_sectors-1u);
         if(!info.lba48&&sectors>256u)sectors=256u;
-        transfer_begin(operation,lba,sectors,buffer+done*512u);
+        transfer_begin(operation,lba,sectors,buffer+done*512u,true);
     }
 }
 bool ln_ata_start(enum ln_ata_op op,uint64_t lba,uint32_t sectors,uint8_t *bytes,uint32_t limit) {
@@ -502,10 +511,24 @@ void ln_ata_step(uint32_t now) {
     if(phase==DMA_TRANSFER){
         /* Reading ATA status before INTRQ can hang this controller. */
         if(!(IDE_CFG&8u))return;
+        /* INTRQ can precede the final SDRAM write on PP502x. Stopping DMA
+         * in that window leaves four stale bytes at the end of a good read. */
+        bool retry_read=false;
+        if(transfer_operation==LN_ATA_READ && *dma_read_tail==dma_tail_marker){
+            uint32_t started=ln_time_us();
+            while(*dma_read_tail==dma_tail_marker && ln_time_us()-started<8u){}
+            retry_read=*dma_read_tail==dma_tail_marker;
+        }
         dma_stop();
         uint8_t status=COMMAND;info.last_status=status;
         if(!status||status==0xffu||(status&0xa9u)){
             dma_enabled=false;dma_failed=true;fail(LN_ATA_IO);return;
+        }
+        if(retry_read){
+            /* The disk word may genuinely equal the marker. PIO resolves
+             * either case without replaying a write or disabling later DMA. */
+            transfer_begin(LN_ATA_READ,request_lba+done-edge_offset,transfer_count,transfer_buffer,false);
+            return;
         }
         if(transfer_operation==LN_ATA_READ){
             extern void ln_memory_copy(void *,const void *,uint32_t);
@@ -640,7 +663,7 @@ void ln_ata_step(uint32_t now) {
             if(transfer_operation==LN_ATA_READ){
                 if(operation==LN_ATA_WRITE){
                     for(uint32_t i=0;i<edge_count*512u;++i)edge[i]=caller[i];
-                    transfer_begin(LN_ATA_WRITE,request_lba+done-edge_offset,physical_sectors,scratch.bytes);return;
+                    transfer_begin(LN_ATA_WRITE,request_lba+done-edge_offset,physical_sectors,scratch.bytes,true);return;
                 }
                 for(uint32_t i=0;i<edge_count*512u;++i)caller[i]=edge[i];
             }
