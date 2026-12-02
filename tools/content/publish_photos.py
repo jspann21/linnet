@@ -9,52 +9,44 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
-import struct
+import stat
 import time
 import uuid
 import zlib
 
-from .photos import HEADER, PHOTO, MAX_FILE, inspect
+from .photos import MAX_FILE, inspect
 from .host_state import file_stamp
-from .publish import (_plain, _bounded, _hash, _copy_verified, inspect_target, _exclusive,
+from .publish import (_plain, _recheck_parents, _hash, _copy_verified, inspect_target, _exclusive,
                       _publish_library, _volume_guard, _finish_backups, _write_receipt,
                       _publish_group, _recover_pending_groups, _same_target)
 
 
-def _fallbacks(package):
-    """Extract only already-validated, bounded optional device references."""
-    result = {}
-    with package.open('rb') as reader:
-        header = reader.read(HEADER)
-        count, offset = struct.unpack_from('<I', header, 20)[0], struct.unpack_from('<I', header, 36)[0]
-        pool_offset, pool_bytes = struct.unpack_from('<II', header, 48)
-        reader.seek(pool_offset)
-        pool = reader.read(pool_bytes)
-        reader.seek(offset)
-        for _ in range(count):
-            photo = reader.read(PHOTO)
-            start, length = struct.unpack_from('<II', photo, 12)
-            if not length:
-                continue
-            path = pool[start:start+length].decode('ascii')
-            size, crc = struct.unpack_from('<II', photo, 44)
-            item = dict(path=path, bytes=size, crc32=crc)
-            if path in result and result[path] != item:
-                raise ValueError('conflicting JPEG fallback references in the package')
-            result[path] = item
-    return list(result.values())
-
-
-def _verify_fallbacks(items, root, guard):
+def _verify_fallbacks(items, root, guard, digests=None):
+    if digests is None:
+        digests = {}
+    parents = {}
     for item in items:
         guard()
         path = root.joinpath(*item['path'].lstrip('/').split('/'))
-        _plain(path, root)
-        digest = _hash(path, item['bytes'])
-        data = _bounded(path, 262144)
-        if (len(data) != item['bytes'] or zlib.crc32(data) & 0xffffffff != item['crc32'] or
-            hashlib.sha256(data).hexdigest() != digest):
+        before = _plain(path, root, parents=parents)
+        if (before is None or not stat.S_ISREG(before.st_mode) or
+                before.st_size != item['bytes'] or not 0 < before.st_size <= 262144):
             raise ValueError(f"existing JPEG fallback differs: {item['path']}")
+        stamp = file_stamp(before)
+        with path.open('rb') as reader:
+            opened = os.fstat(reader.fileno())
+            if (not os.path.samestat(before, opened) or opened.st_size != before.st_size or
+                    opened.st_mtime_ns != before.st_mtime_ns):
+                raise ValueError(f"existing JPEG fallback changed: {item['path']}")
+            data = reader.read(before.st_size + 1)
+        if (len(data) != before.st_size or zlib.crc32(data) & 0xffffffff != item['crc32'] or
+                file_stamp(path.stat()) != stamp):
+            raise ValueError(f"existing JPEG fallback differs: {item['path']}")
+        digest = hashlib.sha256(data).hexdigest()
+        if digests.setdefault(item['path'], digest) != digest:
+            raise ValueError(f"existing JPEG fallback changed: {item['path']}")
+    _recheck_parents(parents, root)
+    return digests
 
 
 def _publish_packs(packs, identity, root, candidate_bytes, grid_bytes):
@@ -169,13 +161,19 @@ def publish_photos(package, *, disk_number, expected_disk_serial,
     package = Path(os.path.abspath(package))
     _plain(package, Path(package.anchor))
     package = package.resolve(strict=True)
-    digest = _hash(package)
-    candidate = inspect(package, verify_payloads=True)
-    if candidate['sha256'] != digest:
+    identity = inspect_target(disk_number, expected_disk_serial, expected_volume_serial, expected_drive)
+    root = Path(identity['root'])
+    from .media_manager import _identify
+    target = identity.get('native_target_id') or _identify(identity)['target_id']
+    from .photo_grid import GRID_SHAPES, packed_photos
+    if target not in GRID_SHAPES:
+        raise ValueError('unsupported native photo grid target')
+    candidate = inspect(package, verify_payloads=True, include_fallbacks=True, target=target)
+    if candidate['version'] != int(packed_photos(target)):
+        raise ValueError('photo package layout differs from the device target')
+    references = candidate['fallbacks']
+    if _hash(package, candidate['bytes']) != candidate['sha256']:
         raise ValueError('photo package changed during validation')
-    references = _fallbacks(package)
-    if _hash(package, candidate['bytes']) != digest:
-        raise ValueError('photo package changed during reference validation')
     grid_candidate = None
     if grid is not None:
         from .photo_grid import inspect_grid
@@ -185,13 +183,6 @@ def publish_photos(package, *, disk_number, expected_disk_serial,
         grid_candidate = inspect_grid(grid, package=package)
         if grid_candidate['sha256'] != grid_digest:
             raise ValueError('native photo grid changed during validation')
-    identity = inspect_target(disk_number, expected_disk_serial, expected_volume_serial, expected_drive)
-    root = Path(identity['root'])
-    from .media_manager import _identify
-    target = identity.get('native_target_id') or _identify(identity)['target_id']
-    from .photo_grid import GRID_SHAPES, packed_photos
-    if target not in GRID_SHAPES or candidate['version'] != int(packed_photos(target)):
-        raise ValueError('photo package layout differs from the device target')
     if grid_candidate is not None and grid_candidate['target'] != target:
         raise ValueError('photo grid differs from the device target')
     if package.drive.casefold() == root.drive.casefold():
@@ -223,11 +214,12 @@ def publish_photos(package, *, disk_number, expected_disk_serial,
 
 def _publish(package, candidate, references, identity, root, number, serial, volume, drive,
              receipt_fields=None, **options):
+    digests = {}
     return _publish_library(
         package, candidate, identity, root, number, serial, volume, drive,
         kind="photos", label="photo", filename="LIBRARY.PIM", max_file=MAX_FILE,
         summary=dict(photos=candidate['photos'], albums=candidate['albums']),
-        verify_references=lambda root, guard: _verify_fallbacks(references, root, guard),
+        verify_references=lambda root, guard: _verify_fallbacks(references, root, guard, digests),
         receipt_fields=dict(fallback_files=references, **(receipt_fields or {})),
         backup_on_host=True, **options)
 
@@ -277,11 +269,11 @@ def _publish_pair(package, candidate, references, grid, grid_candidate, identity
             _plain(source, Path(source.anchor))
             if _hash(source, item['bytes']) != item['sha256']:
                 raise RuntimeError(f'staged photo output changed: {source}')
-        _verify_fallbacks(references, root, lambda: _volume_guard(identity))
+        digests = _verify_fallbacks(references, root, lambda: _volume_guard(identity))
         _verify_pack_proofs(pack_results, identity, root)
         _same_target(identity, inspect_target(number, serial, volume, drive))
         def verify_related():
-            _verify_fallbacks(references, root, lambda: _volume_guard(identity))
+            _verify_fallbacks(references, root, lambda: _volume_guard(identity), digests)
             _verify_pack_proofs(pack_results, identity, root)
             for active, item in reused:
                 _volume_guard(identity)

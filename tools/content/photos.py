@@ -534,6 +534,12 @@ def _pack_bucket(name):
     return DEFAULT_PACKS + digest % (PACK_COUNT - DEFAULT_PACKS)
 
 
+def _viewport(target):
+    from tools.studio.targets import TARGETS
+    spec = TARGETS[target]
+    return spec['media_photo_width'], spec['media_photo_height']
+
+
 def compile_photos(source, output, *, max_dimension=640, viewport_width=220,
                    viewport_height=156, fallback_paths=None, excluded=None, additional_sources=None,
                    progress=None, checkpoint=None, cache_dir=None, target=None, grid_output=None):
@@ -565,6 +571,10 @@ def compile_photos(source, output, *, max_dimension=640, viewport_width=220,
             not 1 <= viewport_height <= 1024 or viewport_width*viewport_height > 131072 or
             not max(viewport_width, viewport_height) <= max_dimension <= 2048):
         raise ValueError('invalid photo source, viewport, or maximum dimension')
+    if target is not None:
+        width, height = _viewport(target)
+        viewport_width = min(viewport_width, width)
+        viewport_height = min(viewport_height, height)
     if output.suffix.lower() not in ('.pimg', '.pim'):
         raise ValueError('photo output must have .pimg or .pim extension')
     cache = None
@@ -865,9 +875,10 @@ def compile_photos(source, output, *, max_dimension=640, viewport_width=220,
     return report
 
 
-def inspect(path, *, verify_payloads=True, checkpoint=None):
+def inspect(path, *, verify_payloads=True, checkpoint=None, include_fallbacks=False, target=None):
     """Validate every record and metadata range; optionally read all tile payloads."""
     check = checkpoint or (lambda: None)
+    viewport = _viewport(target) if target is not None else None
     path = Path(path)
     size = path.stat().st_size
     if not HEADER <= size <= MAX_FILE:
@@ -976,6 +987,7 @@ def inspect(path, *, verify_payloads=True, checkpoint=None):
         next_level = next_tile = 0
         level_records = records(lo, lc, LEVEL)
         thumb_crcs = []
+        fallbacks = {}
         for index, data in enumerate(records(po, pc, PHOTO)):
             p = struct.unpack('<15I', data[:-4])
             album, title, length, source_offset, source_length, width, height, first, count, thumb, thumb_crc, fallback_bytes, fallback_crc, orientation, reserved = p
@@ -987,6 +999,10 @@ def inspect(path, *, verify_payloads=True, checkpoint=None):
             fallback = text(source_offset, source_length, source=True)
             if (not fallback and (fallback_bytes or fallback_crc or orientation)) or (fallback and (not 1 <= fallback_bytes <= 262144 or not 1 <= orientation <= 8 or max(width, height) > 2048 or width*height > 4_000_000)):
                 raise ValueError('invalid LPIC fallback metadata')
+            if include_fallbacks and fallback:
+                item = dict(path=fallback, bytes=fallback_bytes, crc32=fallback_crc)
+                if fallbacks.setdefault(fallback, item) != item:
+                    raise ValueError('conflicting JPEG fallback references in the package')
             if verify_payloads:
                 thumb_crcs.append(thumb_crc)
             previous = None
@@ -997,6 +1013,8 @@ def inspect(path, *, verify_payloads=True, checkpoint=None):
                     (ordinal == 0 and w*h > 131072) or
                     (previous and (w < previous[0] or h < previous[1] or (w, h) == previous))):
                     raise ValueError('invalid LPIC level/tile range')
+                if ordinal == 0 and viewport and (w > viewport[0] or h > viewport[1]):
+                    raise ValueError('Prepared photo exceeds the device viewport; rebuild the photo library')
                 previous = (w, h)
                 next_tile += tiles
             next_level += count
@@ -1088,6 +1106,8 @@ def inspect(path, *, verify_payloads=True, checkpoint=None):
     result = dict(format='LPIC', version=version, passed=True, photos=pc, albums=ac,
                 levels=lc, tiles=tc, bytes=size, sha256=digest,
                 album_titles=album_titles, payloads_verified=bool(verify_payloads))
+    if include_fallbacks:
+        result['fallbacks'] = list(fallbacks.values())
     if version:
         result['packs'] = pack_reports
     return result

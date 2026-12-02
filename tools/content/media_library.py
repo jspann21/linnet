@@ -718,9 +718,9 @@ def _remove(identity, items):
         if package.is_file():
             from .photos import inspect as inspect_photos
             from .photo_grid import inspect_grid
-            from .publish_photos import _fallbacks, _verify_fallbacks
+            from .publish_photos import _verify_fallbacks
             _volume_guard(identity)
-            package_report = inspect_photos(package, verify_payloads=False,
+            package_report = inspect_photos(package, verify_payloads=False, include_fallbacks=True,
                                             checkpoint=lambda: _volume_guard(identity))
             if grid.is_file():
                 inspect_grid(grid, package=package, checkpoint=lambda: _volume_guard(identity))
@@ -730,8 +730,8 @@ def _remove(identity, items):
                 _plain(path, root)
                 photo_dependencies.append(dict(relative=relative, bytes=item['bytes'],
                                                sha256=item['sha256'], source=path, kind='pack'))
-            fallbacks = _fallbacks(package)
-            _verify_fallbacks(fallbacks, root, lambda: _volume_guard(identity))
+            fallbacks = package_report['fallbacks']
+            digests = _verify_fallbacks(fallbacks, root, lambda: _volume_guard(identity))
             selected_locations = {str(Path(row['path']).resolve()).casefold() for row in selected}
             for item in fallbacks:
                 relative = item['path'].lstrip('/')
@@ -739,7 +739,7 @@ def _remove(identity, items):
                 _plain(path, root)
                 if str(path.resolve()).casefold() not in selected_locations:
                     photo_dependencies.append(dict(relative=relative, bytes=item['bytes'],
-                                                   sha256=hash_file(path, item['bytes']), source=path,
+                                                   sha256=digests[item['path']], source=path,
                                                    kind='jpeg'))
     if (photo_dependencies and
             sum(item['bytes'] for item in photo_dependencies) + 1048576 > identity.get('free_bytes', 0)):
