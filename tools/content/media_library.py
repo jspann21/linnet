@@ -332,7 +332,7 @@ def _source_music_metadata(root, records, cache_root, retail=None, published=Non
                     if (before.st_size, before.st_mtime_ns) != (current.st_size, current.st_mtime_ns):
                         continue
                     before = current
-                value = cache.get(root, relative, before, prefetched=prefetched)
+                value = cache.get(root, relative, before, prefetched=prefetched, mp3_gapless=saved.get('mp3_gapless'))
                 needs_check = 'verification' in ((published or {}).get(key, {}).get('compatibility_issue') or '')
                 if value is None and saved and not needs_check:
                     result[key] = dict(saved,

@@ -229,7 +229,7 @@ def _cached_tracks(root, stamp, known_paths, known_signature):
         saved = json.loads(path.read_text(encoding='utf-8'))
         rows = saved.get('rows')
         age = time.time() - saved.get('created', -1)
-        if (saved.get('version') != 2 or saved.get('stamp') != list(stamp) or
+        if (saved.get('version') != 3 or saved.get('stamp') != list(stamp) or
                 not 0 <= age <= 3600 or not isinstance(rows, list) or len(rows) > 100000):
             return None
         if hashlib.sha256(json.dumps(rows, separators=(',', ':')).encode()).hexdigest() != saved.get('rows_hash'):
@@ -255,8 +255,13 @@ def _cached_tracks(root, stamp, known_paths, known_signature):
                     type(row.get('duration')) not in (int, float) or
                     not math.isfinite(row['duration']) or
                     type(row.get('compilation')) is not bool or
-                    set(row) - text_fields - numbers - {'duration', 'compilation'}):
+                    set(row) - text_fields - numbers - {'duration', 'compilation', 'mp3_gapless'}):
                 return None
+            if 'mp3_gapless' in row:
+                hint = row['mp3_gapless']
+                if (not isinstance(hint, dict) or hint.keys() != {'bytes', 'mtime', 'rate', 'bitrate', 'samples', 'tail'} or
+                        any(type(value) is not int for value in hint.values())):
+                    return None
             resolved = (known_paths.get(str(root.joinpath(*resolved_parts)).casefold())
                         if fast else None)
             if resolved is not None:
@@ -287,7 +292,7 @@ def _remember_tracks(root, stamp, rows, known_signature, *, created=None):
         payload = json.dumps(entries, separators=(',', ':')).encode()
         if len(payload) > 15 * 1024 * 1024:
             return
-        save_json(_tracks_cache_path(root), dict(version=2, stamp=list(stamp),
+        save_json(_tracks_cache_path(root), dict(version=3, stamp=list(stamp),
                                                  known_signature=known_signature,
                                                  rows_hash=hashlib.sha256(payload).hexdigest(),
                                                  created=time.time() if created is None else created,
@@ -315,6 +320,7 @@ def _parse_tracks(root_name, stamp, known_records=None, known_inodes=None):
         return rows
     data = _database_bytes(database, 128 * 1024 * 1024, stamp)
     at, end, count = _list(data, b'mhbd', b'mhlt')
+    utc_offset = struct.unpack_from('<i', data, 108)[0] if _u32(data, 4) >= 112 else None
     result = {}
     parent_checks = {}
     fields = {1: 'title', 2: 'path', 3: 'album', 4: 'artist', 5: 'genre',
@@ -327,6 +333,16 @@ def _parse_tracks(root_name, stamp, known_records=None, known_inodes=None):
                    disc=_u32(data, at + 92), dbid=struct.unpack_from('<Q', data, at + 112)[0],
                    compilation=bool(data[at + 30]),
                    media_type=_u32(data, at + 208) if child - at >= 212 else 1)
+        if (child - at >= 260 and data[at + 24:at + 28] == b' 3PM' and
+                struct.unpack_from('<H', data, at + 256)[0] == 1 and
+                utc_offset is not None and abs(utc_offset) <= 14 * 3600):
+            audible = struct.unpack_from('<Q', data, at + 188)[0]
+            tail = _u32(data, at + 248)  # Offset of the last eight frames, relative to MPEG data.
+            if audible and tail:
+                row['mp3_gapless'] = dict(bytes=_u32(data, at + 36),
+                    mtime=_u32(data, at + 32) - 2_082_844_800 - utc_offset,
+                    rate=_u32(data, at + 60) >> 16, bitrate=_u32(data, at + 56) * 1000,
+                    samples=_u32(data, at + 184) + audible + _u32(data, at + 200), tail=tail)
         while child < following:
             body, next_child = _record(data, child, following, b'mhod')
             kind = _u32(data, child + 12)

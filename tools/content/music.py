@@ -715,6 +715,57 @@ def _mp3_header_frames(path: Path, info, cancelled=lambda: False, stream=None, t
         return samples if trailing == 0 else 0
 
 
+def _itunes_mp3_samples(reader, info, tag_bytes, hint):
+    """Corroborate an iTunes gapless record against an MP3 without a frame-count tag."""
+    # The decoder emits whole frames here, including iTunes' separate delay and padding.
+    start = info.frame_offset
+    if (info.layer != 3 or info.sketchy or int(info.bitrate_mode) or start != tag_bytes or
+            reader.end != hint['bytes'] or (info.sample_rate, info.bitrate) != (hint['rate'], hint['bitrate'])):
+        return 0
+    samples = hint['samples']
+    per_frame = 1152 if info.version == 1 else 576
+    frames, partial = divmod(samples, per_frame)
+    if partial or frames <= 16:
+        return 0
+    reader.seek(-128, os.SEEK_END)
+    end = reader.end - (128 if reader.read(3) == b'TAG' else 0)
+    # CBR padding distributes fractional bytes across frames. The declared
+    # total must account for the audio extent to within a single byte.
+    scale = 8 * info.sample_rate
+    if abs((end - start) * scale - samples * info.bitrate) > scale:
+        return 0
+    frame_bytes = per_frame * info.bitrate // scale
+    tail = start + hint['tail']
+    if not 8 * frame_bytes <= end - tail <= 8 * (frame_bytes + 1):
+        return 0
+    reader.seek(start)
+    front = reader.read(2 * (frame_bytes + 1))
+    if len(front) < 4 or any(tag in front[:frame_bytes + 1] for tag in (b'Xing', b'Info', b'VBRI')):
+        return 0
+    header = int.from_bytes(front[:4], 'big')
+
+    def chain(block, at, count):
+        for _ in range(count):
+            if at + 4 > len(block):
+                return -1
+            value = struct.unpack_from('>I', block, at)[0]
+            if (value ^ header) & 0xfffffc00:  # Sync, version, layer, protection, bitrate and rate.
+                return -1
+            at += frame_bytes + ((value >> 9) & 1)
+        return at if at <= len(block) else -1
+
+    if chain(front, 0, 2) < 0:
+        return 0
+    middle = (frames // 2) * per_frame * info.bitrate // scale
+    reader.seek(start + middle - 1)
+    block = reader.read(2 * (frame_bytes + 1) + 3)
+    if not any(chain(block, at, 2) >= 0 for at in range(3)):
+        return 0
+    reader.seek(tail)
+    block = reader.read(end - tail)
+    return samples if len(block) == end - tail and chain(block, 0, 8) == len(block) else 0
+
+
 def _quick_frames(path: Path, info, codec_name: str, rate: int,
                   cancelled=lambda: False, stream=None, tag_bytes=None) -> int:
     """Return exact container/header samples, or zero to request full probing."""
@@ -968,7 +1019,7 @@ class _MP3TagReader:
 
 
 def _quick_metadata(path: Path, cancelled=lambda: False, *, include_cover=False,
-                    allow_unknown=False, device_file=False) -> dict | None:
+                    allow_unknown=False, device_file=False, mp3_gapless=None) -> dict | None:
     """Use optional in-process tag readers for well identified containers."""
     try:
         import mutagen
@@ -1067,6 +1118,10 @@ def _quick_metadata(path: Path, cancelled=lambda: False, *, include_cover=False,
                               _quick_frames(path, info, codec_name, rate, cancelled, reader,
                                             getattr(audio.tags, 'size', 0))), data_offset=0,
                       data_bytes=path.stat().st_size, tags=tags)
+        if mp3_gapless and codec_name == 'mp3' and not result['frames']:
+            result['frames'] = _itunes_mp3_samples(reader, info, getattr(audio.tags, 'size', 0), mp3_gapless)
+            if result['frames']:
+                result['_itunes_gapless'] = mp3_gapless
         if device_file and suffix == '.mp3' and codec_name == 'mp3' and not result['frames']:
             from .mp3_index import MAGIC
             # The tag reader already fetched the footer. Only reopen it for
@@ -1227,7 +1282,7 @@ class _MetadataCache:
             self._disable()
             return {}
 
-    def get(self, source, relative, stat, *, prefetched=None):
+    def get(self, source, relative, stat, *, prefetched=None, mp3_gapless=None):
         if self.connection is None:
             return None
         try:
@@ -1244,6 +1299,8 @@ class _MetadataCache:
             if not isinstance(value, dict) or value.pop('_source_stamp', None) != list(file_stamp(stat)):
                 return None
             if value.get('codec') == CODECS['mp3'] and value.pop('_mp3_count_version', None) != MP3_COUNT_VERSION:
+                return None
+            if '_itunes_gapless' in value and value['_itunes_gapless'] != mp3_gapless:
                 return None
             return value if self._valid(value, relative, stat) else None
         except (ValueError, TypeError, OverflowError):
@@ -1729,7 +1786,7 @@ def compile_music(source: Path, output: Path, *, ffprobe: str | None = None,
 
 
 def _read_metadata(path: Path, ffprobe: str | None, existing: bool, cancelled=lambda: False,
-                   *, include_cover=False) -> dict:
+                   *, include_cover=False, mp3_gapless=None) -> dict:
     _check_cancel(cancelled)
     if path.suffix.lower() in (".wav", ".aif", ".aiff", ".aifc"):
         try:
@@ -1759,7 +1816,8 @@ def _read_metadata(path: Path, ffprobe: str | None, existing: bool, cancelled=la
             except Exception:
                 pass
         return metadata
-    metadata = _quick_metadata(path, cancelled, include_cover=include_cover, device_file=True) if existing else None
+    metadata = _quick_metadata(path, cancelled, include_cover=include_cover, device_file=True,
+                               mp3_gapless=mp3_gapless) if existing else None
     _check_cancel(cancelled)
     if metadata is None and ffprobe:
         metadata = _probe(path, ffprobe, exact_frames=not existing, cancelled=cancelled)
@@ -1781,7 +1839,7 @@ _METADATA_COVER = object()
 
 
 def _metadata_rows(paths, source, ffprobe, existing, cache, bypass_cache, pool, progress,
-                   cancelled, prefetch_cover, needs_embedded):
+                   cancelled, prefetch_cover, needs_embedded, retail):
     # Keep SQLite and progress callbacks on the caller's thread. Bound both
     # concurrent device reads and queued results, including on cancellation.
     pending = deque()
@@ -1809,11 +1867,15 @@ def _metadata_rows(paths, source, ffprobe, existing, cache, bypass_cache, pool, 
             raise ValueError("audio paths must remain in the source directory")
         relative = (cache_relatives[number % 128] if cache and not bypass_cache
                     else path.relative_to(source).as_posix())
-        metadata = cache.get(source, relative, before, prefetched=cache_rows) if cache and not bypass_cache else None
+        hint = retail.get(str(resolved).casefold(), {}).get('mp3_gapless') if path.suffix.lower() == '.mp3' else None
+        if hint and (hint['bytes'] != before.st_size or abs(hint['mtime'] - before.st_mtime_ns//10**9) > 1):
+            hint = None
+        metadata = (cache.get(source, relative, before, prefetched=cache_rows, mp3_gapless=hint)
+                    if cache and not bypass_cache else None)
         cover = prefetch_cover(path, before, pool, prefetched=cover_rows,
                                defer=metadata is None and path.suffix.lower() in ('.m4a', '.m4b', '.mp3'))
         future = (pool.submit(_read_metadata, path, ffprobe, existing, cancelled,
-                              include_cover=cover is _METADATA_COVER)
+                              include_cover=cover is _METADATA_COVER, mp3_gapless=hint)
                   if metadata is None else None)
         pending.append((number, path, resolved, before, metadata, future, cover))
     try:
@@ -2103,7 +2165,7 @@ def _compile_music_stage(source: Path, output: Path, *, metadata_pool, ffprobe: 
     from .media_manager import _music_import_name
     for number, path, resolved, before, metadata, cached, prefetched_cover in _metadata_rows(
             paths, source, ffprobe, device_root is not None, cache, bypass_cache,
-            metadata_pool, progress, cancelled, prefetch_cover, needs_embedded):
+            metadata_pool, progress, cancelled, prefetch_cover, needs_embedded, retail if verification == 'metadata' else {}):
         issue = compatibility_issue(metadata, target)
         if issue:
             from . import SourceError
@@ -2162,7 +2224,7 @@ def _compile_music_stage(source: Path, output: Path, *, metadata_pool, ffprobe: 
             temporary.replace(output / "MUSIC" / name)
         location = location or "/MUSIC/" + name
         saved_tags = retail.get(str(path).casefold(), {})
-        tags = {**{key: str(value) for key, value in saved_tags.items() if value},
+        tags = {**{key: str(value) for key, value in saved_tags.items() if value and key != 'mp3_gapless'},
                 **{key: value for key, value in metadata["tags"].items() if value}}
         if device_root is not None:
             tags = {key: value.encode('utf-8')[:MAX_STRING].decode('utf-8', errors='ignore')
