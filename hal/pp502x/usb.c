@@ -821,17 +821,20 @@ size_t ln_pp_usb_storage_write(const uint8_t *input, size_t length) {
     if(bulk_packet()==512u){
         /* Disk Mode supplies uncached buffers. Retain the caller's buffer until
          * DMA completes, so the next ATA read cannot overwrite an active send. */
+        size_t sent=0;
         if(storage_tx_bytes){
             if(ln_usb.active[5]||input!=storage_tx_pointer||length<storage_tx_bytes)return 0;
-            size_t sent=storage_tx_bytes;storage_tx_pointer=0;storage_tx_bytes=0;return sent;
+            sent=storage_tx_bytes;
+            storage_tx_pointer=0;storage_tx_bytes=0;
+            input+=sent;length-=sent;
         }
-        if(!input||!length||!ln_usb_connected()||ln_usb.active[5])return 0;
-        /* One dTD describes five 4 KiB pages; a 16 KiB span fits even when
-         * the ATA buffer begins partway into its first page. */
-        if(length>16384u)length=16384u;
+        if(!input||!length||!ln_usb_connected()||ln_usb.active[5])return sent;
+        /* Larger IN descriptors can stall on interleaved library reads. Queue
+         * the next page of this bank as soon as the previous one retires. */
+        if(length>4096u)length=4096u;
         volatile uint8_t *physical=(volatile uint8_t *)ln_platform_uncached_address((uintptr_t)input);
         if(prime(5,physical,(uint16_t)length)){storage_tx_pointer=input;storage_tx_bytes=(uint16_t)length;}
-        return 0;
+        return sent;
     }
     return ln_usb_write(input, length);
 }

@@ -36,7 +36,7 @@ static uint8_t dma_status[32] __attribute__((aligned(32)));
 #if defined(LINNET_IMAGE_OS)
 /* Between the resident image and update staging, Disk Mode can reuse the low
  * artwork region. Leave room in a host READ for both a USB send and an ATA read. */
-enum { READ_BANK_BYTES=32768u, READ_BANK_BASE=LINNET_LOAD_ADDRESS+LINNET_OS_CAPACITY };
+enum { READ_BANK_BYTES=16384u, READ_BANK_BASE=LINNET_LOAD_ADDRESS+LINNET_OS_CAPACITY };
 _Static_assert((READ_BANK_BASE & 4095u)==0 && READ_BANK_BASE+2u*READ_BANK_BYTES<=LINNET_STAGE_ADDRESS,
                "Disk read banks must fit between resident RAM and staging");
 #if defined(LINNET_ATA_DMA_MODE)
