@@ -9,6 +9,7 @@ import ctypes
 from collections import Counter, OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextlib import nullcontext
+from functools import lru_cache
 import os
 from typing import Callable
 import hashlib
@@ -94,6 +95,9 @@ COVER_NAMES = ("cover.png", "cover.jpg", "folder.jpg", "Folder.jpg")
 COVERFLOW_CACHE_MAX_ENTRIES = 4096  # At most 95 MiB of native tile payloads.
 RENDER_CACHE_MAX_ENTRIES = 2048  # At most 310 MiB of complete native playback + Cover Flow renders.
 METADATA_WORKERS = 8
+# Device tag parsers make short, discontinuous reads. Python's default file
+# buffer on Windows can read 128 KiB of audio at each new position.
+DEVICE_METADATA_BUFFER = 8192
 MP3_COUNT_VERSION = 2
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
@@ -126,44 +130,65 @@ def _embedded_cover(path: Path) -> bytes | None:
             from mutagen.id3 import ID3
             # ID3v1 has no artwork; skip its extra seek and read at the file tail.
             tags = ID3(path, load_v1=False)
-            pictures = tags.getall("APIC")
+            pictures = ()
         else:
-            audio = mutagen.File(path)
+            audio = _art_audio(path)
             if audio is None:
                 return None
             tags = audio.tags or {}
-            pictures = list(getattr(audio, "pictures", ()))
-            if hasattr(tags, "getall"):
-                pictures += tags.getall("APIC")
-        if pictures:
-            picture = next((p for p in pictures if p.type == 3), pictures[0])
-            data = picture.data
-        elif tags.get("covr"):
-            data = bytes(tags["covr"][0])
-        elif tags.get("metadata_block_picture"):
-            import base64
-            from mutagen.flac import Picture
-            data = None
-            for encoded in tags["metadata_block_picture"]:
-                if len(encoded) > 44 * 1024 * 1024:
-                    continue
-                try:
-                    picture = Picture(base64.b64decode(encoded, validate=True))
-                except (ValueError, mutagen.MutagenError):
-                    continue
-                if not 0 < len(picture.data) <= 32 * 1024 * 1024:
-                    continue
-                if data is None or picture.type == 3:
-                    data = picture.data
-                if picture.type == 3:
-                    break
-            if data is None:
-                return None
-        else:
-            return None
-        return data if 0 < len(data) <= 32 * 1024 * 1024 else None
+            pictures = getattr(audio, "pictures", ())
+        return _tag_cover(tags, pictures)
     except (mutagen.MutagenError, ValueError, TypeError, AttributeError, KeyError, IndexError, struct.error):
         return None
+
+
+def _art_audio(path):
+    import mutagen
+    if path.suffix.lower() in ('.wav', '.aif', '.aiff', '.aifc'):
+        with path.open('rb', buffering=DEVICE_METADATA_BUFFER) as reader:
+            header = reader.read(12)
+            reader.seek(0)
+            if header[:4] == b'RIFF' and header[8:] == b'WAVE':
+                from mutagen.wave import WAVE
+                return WAVE(reader)
+            if header[:4] == b'FORM' and header[8:] in (b'AIFF', b'AIFC'):
+                from mutagen.aiff import AIFF
+                return AIFF(reader)
+            return mutagen.File(reader)
+    return mutagen.File(path)
+
+
+def _tag_cover(tags, pictures):
+    import mutagen
+    if hasattr(tags, "getall"):
+        pictures = [*pictures, *tags.getall("APIC")]
+    if pictures:
+        picture = next((p for p in pictures if p.type == 3), pictures[0])
+        data = picture.data
+    elif tags.get("covr"):
+        data = bytes(tags["covr"][0])
+    elif tags.get("metadata_block_picture"):
+        import base64
+        from mutagen.flac import Picture
+        data = None
+        for encoded in tags["metadata_block_picture"]:
+            if len(encoded) > 44 * 1024 * 1024:
+                continue
+            try:
+                picture = Picture(base64.b64decode(encoded, validate=True))
+            except (ValueError, mutagen.MutagenError):
+                continue
+            if not 0 < len(picture.data) <= 32 * 1024 * 1024:
+                continue
+            if data is None or picture.type == 3:
+                data = picture.data
+            if picture.type == 3:
+                break
+        if data is None:
+            return None
+    else:
+        return None
+    return data if 0 < len(data) <= 32 * 1024 * 1024 else None
 
 
 def _mp102_cover(image):
@@ -296,9 +321,9 @@ def _extended(raw: bytes) -> int:
     return rate
 
 
-def _pcm(path: Path, cancelled=lambda: False) -> dict:
+def _pcm(path: Path, cancelled=lambda: False, *, device_file=False) -> dict:
     size = path.stat().st_size
-    with path.open("rb") as stream:
+    with path.open("rb", buffering=DEVICE_METADATA_BUFFER if device_file else -1) as stream:
         top = stream.read(12)
         wave = top[:4] == b"RIFF" and top[8:] == b"WAVE"
         aiff = top[:4] == b"FORM" and top[8:] in (b"AIFF", b"AIFC")
@@ -408,9 +433,10 @@ def _pcm(path: Path, cancelled=lambda: False) -> dict:
         return result
 
 
-def _flac_bounds(path: Path) -> dict:
-    with path.open('rb') as stream:
-        header = stream.read(18)
+def _flac_bounds(path: Path, header=None) -> dict:
+    if header is None:
+        with path.open('rb', buffering=0) as stream:
+            header = stream.read(18)
     if (len(header) != 18 or header[:4] != b'fLaC' or header[4] & 0x7f or
             header[5:8] != b'\x00\x00\x22'):
         raise ValueError('FLAC STREAMINFO is not at the start of the file')
@@ -445,8 +471,32 @@ def _probe_samples(data, path):
     return frames
 
 
+@lru_cache(maxsize=8)
+def _ffprobe_reads_fd(executable):
+    protocols = subprocess.run([executable, "-v", "error", "-protocols"], capture_output=True,
+                               timeout=10, creationflags=NO_WINDOW)
+    inputs = protocols.stdout.partition(b"Output:")[0].splitlines()
+    return protocols.returncode == 0 and any(line.strip() == b"fd" for line in inputs)
+
+
+def _decode_checked_copy(path, executable, size, codec, cancelled):
+    # Older FFprobe builds cannot share a seekable input handle. A complete
+    # local copy also allows recovery after a removable-drive read stops early.
+    with tempfile.TemporaryDirectory(prefix="linnet-decode-") as folder:
+        local = Path(folder) / "audio.mp3"
+        with path.open("rb", buffering=0) as source, local.open("xb") as target:
+            while chunk := source.read(1024 * 1024):
+                _check_cancel(cancelled)
+                target.write(chunk)
+            if target.tell() != size:
+                raise OSError(f"{path}: incomplete read during MP3 verification")
+        return _decoded_frames(local, executable, recover=True, codec=codec, check_mp3_index=False,
+                               cancelled=cancelled, verify_mp3_extent=False)
+
+
 def _decoded_frames(path: Path, executable: str, *, recover: bool = False,
-                    codec: int | None = None, check_mp3_index=True, cancelled=lambda: False) -> int:
+                    codec: int | None = None, check_mp3_index=True, cancelled=lambda: False,
+                    verify_mp3_extent=True) -> int:
     """Count decoded samples, never estimate duration from bitrate/container time.
 
     No PCM is emitted. Count probe rows in bounded chunks with a decode deadline.
@@ -456,7 +506,8 @@ def _decoded_frames(path: Path, executable: str, *, recover: bool = False,
     """
     # Existing device files can arrive over slow USB while other metadata reads
     # share the disk. Keep a bounded I/O allowance as well as the decode budget.
-    budget = max(30, min(600, 30 + path.stat().st_size // 65536)) if recover else 30
+    size = path.stat().st_size if recover else 0
+    budget = max(30, min(600, 30 + size // 65536)) if recover else 30
     indexed_bytes = None
     if codec == CODECS["mp3"] and check_mp3_index:
         from .mp3_index import original_size
@@ -472,15 +523,21 @@ def _decoded_frames(path: Path, executable: str, *, recover: bool = False,
     # WAV). Use the MP3 identity already established by the metadata reader.
     if codec == CODECS["mp3"]:
         command += ["-f", "mp3"]
-    command += ["-select_streams", "a:0",
-               "-show_entries", "frame=nb_samples:frame_side_data=",
-               "-of", "csv=p=0", 'pipe:0' if indexed_bytes is not None else str(path)]
-    # Recovery counts decoded audio only; unrelated embedded-art diagnostics
-    # must not become sample-count rows. Fatal exits are still rejected below.
-    with subprocess.Popen(command, stdin=subprocess.PIPE if indexed_bytes is not None else subprocess.DEVNULL,
-                          stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL if recover else subprocess.STDOUT,
-                          creationflags=NO_WINDOW) as process:
+    check_extent = recover and codec == CODECS["mp3"] and indexed_bytes is None and verify_mp3_extent
+    if check_extent and not _ffprobe_reads_fd(executable):
+        return _decode_checked_copy(path, executable, size, codec, cancelled)
+    input_name = "fd:" if check_extent else str(path)
+    stdin = subprocess.DEVNULL
+    if indexed_bytes is not None:
+        input_name, stdin = "pipe:0", subprocess.PIPE
+    command += ["-select_streams", "a:0", "-show_entries", "frame=nb_samples:frame_side_data=",
+                "-of", "csv=p=0", input_name]
+    # A regular file passed through fd: retains seekable gapless semantics.
+    # Its shared file position lets us detect a successful but truncated read.
+    with (path.open("rb", buffering=0) if check_extent else nullcontext(None)) as shared, subprocess.Popen(
+            command, stdin=shared if shared is not None else stdin,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL if recover else subprocess.STDOUT,
+            creationflags=NO_WINDOW) as process:
         feed_error = []
         def feed_original():
             try:
@@ -546,6 +603,8 @@ def _decoded_frames(path: Path, executable: str, *, recover: bool = False,
                     raise TimeoutError(f"{path}: MP3 verification reader did not stop")
         if feed_error:
             raise feed_error[0]
+        if shared is not None and shared.tell() != size:
+            return _decode_checked_copy(path, executable, size, codec, cancelled)
     if not 0 < frames <= 0xFFFFFFFFFFFFFFFF:
         raise ValueError(f"{path}: missing or oversized decoded sample count")
     if indexed_bytes is not None:
@@ -659,7 +718,9 @@ def _mp3_tag_samples(prefix):
     except HeaderNotFoundError:
         return None
     end = probe.tell()
-    if frame.layer != 3 or not int(getattr(frame, 'bitrate_mode', 0)) or end + 4 > len(prefix):
+    # A valid Xing count can identify the stream even when its encoder did
+    # not declare a bitrate mode. MPEGFrame marks untagged frames as sketchy.
+    if frame.layer != 3 or frame.sketchy or end + 4 > len(prefix):
         return None
     # The next audio header must agree on sync, MPEG version, layer and rate.
     mask = 0xfffe0c00
@@ -697,50 +758,125 @@ def _mp3_tag_samples(prefix):
     return (samples, size) if samples > 0 else None
 
 
-def _mp3_header_frames(path: Path, info, cancelled=lambda: False, stream=None, tag_bytes=None) -> int:
+def _mp3_tagged_tail(data):
+    """Validate tags that begin exactly where the MPEG header says audio ends."""
+    if len(data) >= 128 and data[-128:-125] == b'TAG':
+        data = data[:-128]
+    if not data:
+        return True
+    if data.startswith(b'LYRICSBEGIN') and data.endswith(b'LYRICS200'):
+        size = data[-15:-9]
+        end = len(data) - 15
+        if not size.isdigit() or int(size) != end:
+            return False
+        at = 11
+        while at + 8 <= end:
+            if not re.fullmatch(rb'[A-Z]{3}[0-9]{5}', data[at:at+8]):
+                return False
+            at += 8 + int(data[at+3:at+8])
+        return at == end
+    if len(data) >= 64 and data[:8] == data[-32:-24] == b'APETAGEX':
+        version, size, items, flags = struct.unpack_from('<4I', data, 8)
+        if (version != 2000 or size != len(data) - 32 or flags != 0xa0000000 or
+                data[8:20] != data[-24:-12] or data[-12:-8] != b'\x00\x00\x00\x80' or
+                data[24:32] != bytes(8) or data[-8:] != bytes(8)):
+            return False
+        at, end = 32, len(data) - 32
+        for _ in range(items):
+            if at + 10 >= end:
+                return False
+            length, flags = struct.unpack_from('<II', data, at)
+            key_end = data.find(b'\0', at + 8, min(end, at + 264))
+            if flags & ~7 or key_end < 0 or not re.fullmatch(rb'[ -~]{2,255}', data[at+8:key_end]):
+                return False
+            at = key_end + 1 + length
+        return at == end
+    return False
+
+
+def _mp3_header_frames(reader, info, tag_bytes, *, gapless=None) -> int:
     """Use a validated Xing/Info or VBRI count, otherwise retain the full decoder."""
-    if not int(getattr(info, 'bitrate_mode', 0)) or info.layer != 3 or info.sketchy:
+    if info.layer != 3 or info.sketchy or (not int(info.bitrate_mode) and not gapless):
         return 0
     start = int(info.frame_offset)
     if tag_bytes is not None and start != tag_bytes:
         return 0
-    with path.open('rb') if stream is None else nullcontext(stream) as raw:
-        reader = _CancellableReader(raw, cancelled)
-        reader.seek(start)
-        # Largest standard Layer III frame is 1441 bytes, including padding.
-        parsed = _mp3_tag_samples(reader.read(1445))
-        if parsed is None:
-            return 0
-        samples, size = parsed
-        trailing = reader.seek(0, os.SEEK_END) - start - size
-        if trailing == 128:
-            reader.seek(-128, os.SEEK_END)
-            if reader.read(3) == b'TAG':
-                return samples
-        return samples if trailing == 0 else 0
+    reader.seek(start)
+    # Largest standard Layer III frame is 1441 bytes, including padding.
+    parsed = _mp3_tag_samples(reader.read(1445))
+    if parsed is None:
+        return 0
+    samples, size = parsed
+    # Some unidentified encoders omit a complete audio frame from their Xing
+    # count even when the byte extent is exact. Require an independent count.
+    if not int(info.bitrate_mode) and samples not in gapless:
+        return 0
+    end = reader.end if isinstance(reader, _MP3TagReader) else reader.seek(0, os.SEEK_END)
+    trailing = end - start - size
+    if trailing == 0:
+        return samples
+    if trailing == 128:
+        reader.seek(-128, os.SEEK_END)
+        if reader.read(3) == b'TAG':
+            return samples
+    # Extra bytes can also mean a damaged stream. Require iTunes and
+    # Xing to agree on the exact decoded count before accepting a trailer.
+    if gapless and samples == gapless[1] and 0 < trailing <= min(65536, size // 32):
+        reader.seek(start + size)
+        tail = reader.read(trailing)
+        if len(tail) == trailing and _mp3_tagged_tail(tail):
+            return samples
+    return 0
+
+
+def _itunes_file_matches(hint, stat):
+    if hint['bytes'] != stat.st_size:
+        return False
+    timestamp = stat.st_mtime_ns // 10**9
+    difference = hint['mtime'] - timestamp
+    if abs(difference) <= 1:
+        return True
+    # FAT stores local wall time. iTunesDB records one UTC offset for the
+    # database, even for tracks copied during the other daylight-saving period.
+    if os.name != 'nt' or not time.daylight or -hint['utc_offset'] not in (time.timezone, time.altzone):
+        return False
+    local_offset = -time.altzone if time.localtime(timestamp).tm_isdst > 0 else -time.timezone
+    return abs(difference + hint['utc_offset'] - local_offset) <= 1
 
 
 def _itunes_mp3_samples(reader, info, tag_bytes, hint):
-    """Corroborate an iTunes gapless record against an MP3 without a frame-count tag."""
-    # The decoder emits whole frames here, including iTunes' separate delay and padding.
-    start = info.frame_offset
-    if (info.layer != 3 or info.sketchy or int(info.bitrate_mode) or start != tag_bytes or
-            reader.end != hint['bytes'] or (info.sample_rate, info.bitrate) != (hint['rate'], hint['bitrate'])):
+    """Corroborate an iTunes gapless record against its MPEG audio."""
+    if reader.end != hint['bytes'] or info.sample_rate != hint['rate']:
         return 0
-    samples = hint['samples']
+    return _indexed_mp3_samples(reader, info, tag_bytes, hint['samples'], hint['audible'],
+                                hint['tail'], hint['bitrate'])
+
+
+def _indexed_mp3_samples(reader, info, tag_bytes, samples, audible, tail_offset, bitrate=None):
+    start = info.frame_offset
+    if info.layer != 3 or info.sketchy or start != tag_bytes:
+        return 0
+    tagged = _mp3_header_frames(reader, info, tag_bytes, gapless=(samples, audible))
+    if tagged or int(info.bitrate_mode):
+        return tagged
+    # Untagged streams emit whole frames, including encoder delay and padding.
+    if not tail_offset or (bitrate is not None and info.bitrate != bitrate):
+        return 0
     per_frame = 1152 if info.version == 1 else 576
     frames, partial = divmod(samples, per_frame)
     if partial or frames <= 16:
         return 0
     reader.seek(-128, os.SEEK_END)
     end = reader.end - (128 if reader.read(3) == b'TAG' else 0)
-    # CBR padding distributes fractional bytes across frames. The declared
-    # total must account for the audio extent to within a single byte.
     scale = 8 * info.sample_rate
-    if abs((end - start) * scale - samples * info.bitrate) > scale:
-        return 0
     frame_bytes = per_frame * info.bitrate // scale
-    tail = start + hint['tail']
+    extent = end - start
+    # Some encoders never use the optional padding slot. In that case the
+    # indexed count must account for every byte as an identically sized frame.
+    fixed = extent == frames * frame_bytes
+    if not fixed and abs(extent * scale - samples * info.bitrate) > scale:
+        return 0
+    tail = start + tail_offset
     if not 8 * frame_bytes <= end - tail <= 8 * (frame_bytes + 1):
         return 0
     reader.seek(start)
@@ -756,28 +892,30 @@ def _itunes_mp3_samples(reader, info, tag_bytes, hint):
             value = struct.unpack_from('>I', block, at)[0]
             if (value ^ header) & 0xfffffc00:  # Sync, version, layer, protection, bitrate and rate.
                 return -1
-            at += frame_bytes + ((value >> 9) & 1)
+            padding = (value >> 9) & 1
+            if fixed and padding:
+                return -1
+            at += frame_bytes + padding
         return at if at <= len(block) else -1
 
     if chain(front, 0, 2) < 0:
         return 0
-    middle = (frames // 2) * per_frame * info.bitrate // scale
+    middle = (frames // 2) * frame_bytes if fixed else (frames // 2) * per_frame * info.bitrate // scale
     reader.seek(start + middle - 1)
     block = reader.read(2 * (frame_bytes + 1) + 3)
-    if not any(chain(block, at, 2) >= 0 for at in range(3)):
+    if not any(chain(block, at, 2) >= 0 for at in ((1,) if fixed else range(3))):
         return 0
     reader.seek(tail)
     block = reader.read(end - tail)
     return samples if len(block) == end - tail and chain(block, 0, 8) == len(block) else 0
 
 
-def _quick_frames(path: Path, info, codec_name: str, rate: int,
-                  cancelled=lambda: False, stream=None, tag_bytes=None) -> int:
+def _quick_frames(reader, info, codec_name: str, rate: int, tag_bytes) -> int:
     """Return exact container/header samples, or zero to request full probing."""
     if codec_name == "flac":
         frames = int(getattr(info, "total_samples", 0))
     elif codec_name == "mp3":
-        frames = _mp3_header_frames(path, info, cancelled, stream, tag_bytes)
+        frames = _mp3_header_frames(reader, info, tag_bytes)
     else:
         # Ogg uses the final granule position and WavPack uses its total-sample
         # header (or block indices), all of which Mutagen exposes as length.
@@ -998,16 +1136,24 @@ class _MP3TagReader:
         self.name = stream.name
         self.end = stream.seek(0, os.SEEK_END)
         self.tail_offset = max(0, self.end - 160)
-        stream.seek(self.tail_offset)
-        self.tail = io.BytesIO(stream.read(160))
+        self._tail = None
         self.active = stream
-        self.seek(0)
+        stream.seek(0)
+
+    @property
+    def tail(self):
+        if self._tail is None:
+            position = self.stream.tell()
+            self.stream.seek(self.tail_offset)
+            self._tail = io.BytesIO(self.stream.read(self.end - self.tail_offset))
+            self.stream.seek(position)
+        return self._tail
 
     def __getattr__(self, name):
         return getattr(self.active, name)
 
     def tell(self):
-        return self.active.tell() + (self.tail_offset if self.active is self.tail else 0)
+        return self.active.tell() + (self.tail_offset if self.active is self._tail else 0)
 
     def seek(self, offset, whence=os.SEEK_SET):
         if whence == os.SEEK_CUR:
@@ -1016,11 +1162,70 @@ class _MP3TagReader:
             offset += self.end
         elif whence != os.SEEK_SET:
             raise ValueError('invalid seek origin')
-        if offset >= self.tail_offset:
+        if self.tail_offset <= offset < self.end:
             self.active = self.tail
             return self.tail_offset + self.tail.seek(offset - self.tail_offset)
         self.active = self.stream
         return self.stream.seek(offset)
+
+
+def _id3_frames(easy_tags, frame_id):
+    # EasyID3 keeps the original frames. Its instance fallback exposes them
+    # without a second tag read or a global change to Mutagen's mappings.
+    previous = easy_tags.GetFallback
+    easy_tags.GetFallback = lambda id3, key: id3.getall(frame_id)
+    try:
+        return easy_tags['linnet_frames']
+    finally:
+        easy_tags.GetFallback = previous
+
+
+def _embedded_mp3_gapless(tags):
+    frames = _id3_frames(tags, 'COMM:iTunSMPB')
+    if len(frames) != 1 or len(frames[0].text) != 1:
+        return None
+    text = frames[0].text[0]
+    if len(text) > 140:
+        return None
+    fields = text.split()
+    if (len(fields) != 12 or fields[0] != '00000000' or
+            any(not re.fullmatch(r'[0-9a-fA-F]{16}' if i == 3 else r'[0-9a-fA-F]{8}', v)
+                for i, v in enumerate(fields))):
+        return None
+    delay, padding, audible = (int(v, 16) for v in fields[1:4])
+    if not audible or max(delay, padding) > 4095:
+        return None
+    # The sixth field locates the last eight MPEG frames relative to the
+    # audio start. Some encoders leave it zero, disabling the CBR shortcut.
+    return delay + audible + padding, audible, int(fields[5], 16)
+
+
+def _device_mp3(reader):
+    """Parse a normal ID3v2/MPEG stream from the front before seeking for footer tags."""
+    from mutagen import MutagenError
+    from mutagen.easyid3 import EasyID3
+    from mutagen.mp3 import EasyMP3
+
+    def front_tags(stream):
+        tags = EasyID3()
+        tags.load(stream, load_v1=False)
+        return tags
+
+    if reader.read(3) == b'ID3':
+        reader.seek(0)
+        try:
+            audio = EasyMP3(reader, ID3=front_tags)
+            if (audio.tags is not None and audio.info.layer == 3 and not audio.info.sketchy and
+                    audio.info.frame_offset == audio.tags.size):
+                # ID3v1 only supplements these EasyID3 fields. Comments are
+                # not exposed by EasyID3. Fall back for a possible v1 merge.
+                fields = ('title', 'artist', 'album', 'date', 'tracknumber', 'genre')
+                if all(key in audio.tags for key in fields) or b'TAG' not in reader.tail.getvalue()[-131:]:
+                    return audio
+        except MutagenError:
+            pass
+    reader.seek(0)
+    return None
 
 
 def _quick_metadata(path: Path, cancelled=lambda: False, *, include_cover=False,
@@ -1039,28 +1244,30 @@ def _quick_metadata(path: Path, cancelled=lambda: False, *, include_cover=False,
         if device_file and suffix == '.mp3' and os.name == 'nt':
             # Tag reads jump between the footer and header. Sequential Windows
             # read-ahead would transfer unused audio over USB at each jump.
-            stream = open(path, 'rb', opener=lambda name, flags: os.open(name, flags | os.O_RANDOM))
+            stream = open(path, 'rb', buffering=DEVICE_METADATA_BUFFER,
+                          opener=lambda name, flags: os.open(name, flags | os.O_RANDOM))
         else:
-            stream = path.open('rb')
+            stream = path.open('rb', buffering=DEVICE_METADATA_BUFFER if device_file else -1)
         reader = _CancellableReader(stream, cancelled)
+        audio = None
+        flac_header = None
         if suffix == '.mp3':
             reader = _MP3TagReader(reader)
-        audio = mutagen.File(reader, easy=suffix not in ('.m4a', '.m4b'))
+            if device_file:
+                audio = _device_mp3(reader)
+        elif device_file and suffix in ('.flac', '.flc'):
+            header = reader.read(18)
+            reader.seek(0)
+            if header.startswith(b'fLaC'):
+                from mutagen.flac import FLAC
+                flac_header = header
+                audio = FLAC(reader)
+        if audio is None:
+            audio = mutagen.File(reader, easy=suffix not in ('.m4a', '.m4b'))
         _check_cancel(cancelled)
         mp3_cover = None
         if include_cover and type(audio).__name__ == 'EasyMP3' and audio.tags is not None:
-            # EasyID3 already holds the loaded ID3 frames. Its instance-only
-            # fallback exposes APIC without changing the normal tag mappings.
-            easy_tags = audio.tags
-            previous_fallback = easy_tags.GetFallback
-            def picture_frames(id3, key):
-                if key == 'linnet_apic':
-                    return id3.getall('APIC')
-                if previous_fallback is not None:
-                    return previous_fallback(id3, key)
-                raise KeyError(key)
-            easy_tags.GetFallback = picture_frames
-            pictures = easy_tags['linnet_apic']
+            pictures = _id3_frames(audio.tags, 'APIC')
             if pictures:
                 picture = next((p for p in pictures if p.type == 3), pictures[0])
                 data = picture.data
@@ -1114,15 +1321,20 @@ def _quick_metadata(path: Path, cancelled=lambda: False, *, include_cover=False,
             mp4_config = {'container': 'mp4', 'mp4_config_version': 2,
                           **_mp4_audio_config(audio_track, reader, codec_name)}
         result = dict(codec=CODECS[codec_name], channels=channels, rate=rate, bits=bits,
-                      **(_flac_bounds(path) if codec_name == 'flac' else {}),
+                      **(_flac_bounds(path, flac_header) if codec_name == 'flac' else {}),
                       **({'profile': 'AAC LC' if mp4_config.get('aac_config_ok') else
                           getattr(info, 'codec_description', None)} if codec_name == 'aac' else {}),
                       **mp4_config,
                       frames=(_mp4_frames(audio_track, reader, codec_name, audio.tags or {}, atoms, rate)
                               if codec_name in ('aac', 'alac') else
-                              _quick_frames(path, info, codec_name, rate, cancelled, reader,
+                              _quick_frames(reader, info, codec_name, rate,
                                             getattr(audio.tags, 'size', 0))), data_offset=0,
                       data_bytes=path.stat().st_size, tags=tags)
+        if (codec_name == 'mp3' and not result['frames'] and type(audio).__name__ == 'EasyMP3'
+                and audio.tags is not None):
+            embedded = _embedded_mp3_gapless(audio.tags)
+            if embedded:
+                result['frames'] = _indexed_mp3_samples(reader, info, audio.tags.size, *embedded)
         if mp3_gapless and codec_name == 'mp3' and not result['frames']:
             result['frames'] = _itunes_mp3_samples(reader, info, getattr(audio.tags, 'size', 0), mp3_gapless)
             if result['frames']:
@@ -1138,6 +1350,8 @@ def _quick_metadata(path: Path, cancelled=lambda: False, *, include_cover=False,
             covers = (audio.tags or {}).get('covr') or ()
             cover = bytes(covers[0]) if covers else None
             result['_embedded_cover'] = cover if cover is not None and 0 < len(cover) <= 32 * 1024 * 1024 else None
+        elif include_cover and codec_name == 'flac':
+            result['_embedded_cover'] = _tag_cover(audio.tags or {}, audio.pictures)
         return result
     except (mutagen.MutagenError, ValueError, AttributeError, TypeError, KeyError, struct.error):
         return None
@@ -1305,8 +1519,15 @@ class _MetadataCache:
                 return None
             if value.get('codec') == CODECS['mp3'] and value.pop('_mp3_count_version', None) != MP3_COUNT_VERSION:
                 return None
-            if '_itunes_gapless' in value and value['_itunes_gapless'] != mp3_gapless:
-                return None
+            if '_itunes_gapless' in value:
+                saved = value['_itunes_gapless']
+                if not mp3_gapless or not isinstance(saved, dict):
+                    return None
+                if saved != mp3_gapless:
+                    # Older cache entries used only the untagged CBR checks.
+                    if (saved.keys() != {'bytes', 'mtime', 'rate', 'bitrate', 'samples', 'tail'} or
+                            any(mp3_gapless.get(k) != v for k, v in saved.items())):
+                        return None
             return value if self._valid(value, relative, stat) else None
         except (ValueError, TypeError, OverflowError):
             return None
@@ -1794,21 +2015,23 @@ def compile_music(source: Path, output: Path, *, ffprobe: str | None = None,
 
 
 def _read_metadata(path: Path, ffprobe: str | None, existing: bool, cancelled=lambda: False,
-                   *, include_cover=False, mp3_gapless=None) -> dict:
+                   *, include_cover=False, mp3_gapless=None, require_playable=False) -> dict:
     _check_cancel(cancelled)
     if path.suffix.lower() in (".wav", ".aif", ".aiff", ".aifc"):
         try:
-            metadata = _pcm(path, cancelled)
+            metadata = _pcm(path, cancelled, device_file=existing)
         except (ValueError, struct.error):
             if not ffprobe:
                 raise
-            metadata = _probe(path, ffprobe, cancelled=cancelled, allow_unknown=True)
+            # A rejected PCM container can still be another playable codec.
+            # The library cannot use an unknown codec's decoded duration.
+            metadata = _probe(path, ffprobe, cancelled=cancelled, allow_unknown=not require_playable)
         if include_cover:
-            metadata['_embedded_cover'] = _embedded_cover(path)
+            metadata['_embedded_cover'] = None
             try:
-                import mutagen
-                tagged = mutagen.File(path)
+                tagged = _art_audio(path)
                 id3 = getattr(tagged, 'tags', None)
+                metadata['_embedded_cover'] = _tag_cover(id3 or {}, getattr(tagged, 'pictures', ()))
                 if id3 and hasattr(id3, 'getall'):
                     for frame, key in (('TIT2', 'title'), ('TPE1', 'artist'), ('TALB', 'album'),
                                        ('TPE2', 'album_artist'), ('TCON', 'genre'), ('TDRC', 'date'),
@@ -1876,14 +2099,14 @@ def _metadata_rows(paths, source, ffprobe, existing, cache, bypass_cache, pool, 
         relative = (cache_relatives[number % 128] if cache and not bypass_cache
                     else path.relative_to(source).as_posix())
         hint = retail.get(str(resolved).casefold(), {}).get('mp3_gapless') if path.suffix.lower() == '.mp3' else None
-        if hint and (hint['bytes'] != before.st_size or abs(hint['mtime'] - before.st_mtime_ns//10**9) > 1):
+        if hint and not _itunes_file_matches(hint, before):
             hint = None
         metadata = (cache.get(source, relative, before, prefetched=cache_rows, mp3_gapless=hint)
                     if cache and not bypass_cache else None)
         cover = prefetch_cover(path, before, pool, prefetched=cover_rows,
-                               defer=metadata is None and path.suffix.lower() in ('.m4a', '.m4b', '.mp3'))
+                               defer=metadata is None and path.suffix.lower() in ('.m4a', '.m4b', '.mp3', '.flac', '.flc'))
         future = (pool.submit(_read_metadata, path, ffprobe, existing, cancelled,
-                              include_cover=cover is _METADATA_COVER, mp3_gapless=hint)
+                              include_cover=cover is _METADATA_COVER, mp3_gapless=hint, require_playable=True)
                   if metadata is None else None)
         pending.append((number, path, resolved, before, metadata, future, cover))
     try:
