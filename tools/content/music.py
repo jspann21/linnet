@@ -1638,6 +1638,7 @@ def _device_media_path(path: Path, root: Path, alias_cache: dict[Path, str] | No
     _plain(path, root, parents=parents)
     path = Path(canonical) if canonical is not None else path.resolve(strict=True)
     path.relative_to(root)
+    short_path = path
     if os.name == "nt" and alias_cache is not None:
         actual = []
         cursor = root
@@ -1650,11 +1651,6 @@ def _device_media_path(path: Path, root: Path, alias_cache: dict[Path, str] | No
                 raise ValueError(f"Cannot resolve the iPod FAT short name: {cursor}")
             actual.append(alias_cache[cursor])
         short_path = root.joinpath(*actual)
-        if short_path != path:
-            _plain(short_path, root, parents=parents)
-            if short_path.resolve(strict=True) != path:
-                raise ValueError(f"FAT short name changed during compilation: {path}")
-        path = short_path
     elif os.name == "nt":
         get_short = ctypes.windll.kernel32.GetShortPathNameW
         get_short.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
@@ -1681,10 +1677,17 @@ def _device_media_path(path: Path, root: Path, alias_cache: dict[Path, str] | No
                     if alias_cache is not None:
                         alias_cache[cursor] = short_part
             actual.append(short_part)
-        path = root.joinpath(*actual)
-    relative = "/" + path.relative_to(root).as_posix().upper()
-    if not safe_media_path(relative):
+        short_path = root.joinpath(*actual)
+    short_name = short_path.relative_to(root).as_posix()
+    relative = "/" + short_name.upper()
+    # Windows can enumerate an OEM alias that it cannot reopen by its Unicode
+    # spelling. Let the Media Manager normalize it using the original long name.
+    if not short_name.isascii() or not safe_media_path(relative):
         raise UnsupportedMediaPath(f"Existing file has no firmware-compatible FAT short path: {path}")
+    if alias_cache is not None and short_path != path:
+        _plain(short_path, root, parents=parents)
+        if short_path.resolve(strict=True) != path:
+            raise ValueError(f"FAT short name changed during compilation: {path}")
     return relative
 
 
