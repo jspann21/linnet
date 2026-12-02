@@ -51,6 +51,8 @@ static uint8_t pio_mode;
 static uint8_t dma_buffer[ATA_DMA_BUFFER_BYTES] __attribute__((aligned(32)));
 static bool dma_enabled,dma_failed;
 static uint8_t dma_mode;
+static uint8_t *disk_read_buffer;
+void ln_pp_ata_disk_read_buffer(uint8_t *bytes) { disk_read_buffer=bytes; }
 static uint8_t *dma_bytes(void){
     return (uint8_t *)ln_platform_uncached_address((uintptr_t)dma_buffer);
 }
@@ -425,7 +427,8 @@ static void transfer_begin(enum ln_ata_op op,uint64_t lba,uint32_t sectors,uint8
         (void)COMMAND;CONTROL=0u;settle();IDE_CFG|=8u;
         IDE_DMA_CONTROL|=2u;
         R32(0xc3000408u)=sectors*512u-4u;
-        R32(0xc300040cu)=(uint32_t)(uintptr_t)dma_bytes();
+        uint8_t *dma_target=op==LN_ATA_READ && bytes==disk_read_buffer?bytes:dma_bytes();
+        R32(0xc300040cu)=(uint32_t)(uintptr_t)dma_target;
         if(op==LN_ATA_READ)IDE_DMA_CONTROL|=8u;
         else IDE_DMA_CONTROL&=~8u;
         IDE_CFG|=0x8000u;
@@ -506,7 +509,7 @@ void ln_ata_step(uint32_t now) {
         }
         if(transfer_operation==LN_ATA_READ){
             extern void ln_memory_copy(void *,const void *,uint32_t);
-            if(transfer_buffer!=dma_bytes())
+            if(transfer_buffer!=disk_read_buffer && transfer_buffer!=dma_bytes())
                 ln_memory_copy(transfer_buffer,dma_bytes(),transfer_count*512u);
             info.sectors_read+=transfer_count;
         }else info.sectors_written+=transfer_count;

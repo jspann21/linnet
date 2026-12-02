@@ -33,6 +33,20 @@ static uint8_t dma_buffer[BUFFER_BYTES] __attribute__((aligned(32)));
 #endif
 static uint8_t dma_status[32] __attribute__((aligned(32)));
 #define status_bytes ((uint8_t *)ln_platform_uncached_address((uintptr_t)dma_status))
+#if defined(LINNET_IMAGE_OS)
+/* Between the resident image and update staging, Disk Mode can reuse the low
+ * artwork region. Leave room in a host READ for both a USB send and an ATA read. */
+enum { READ_BANK_BYTES=32768u, READ_BANK_BASE=LINNET_LOAD_ADDRESS+LINNET_OS_CAPACITY };
+_Static_assert((READ_BANK_BASE & 4095u)==0 && READ_BANK_BASE+2u*READ_BANK_BYTES<=LINNET_STAGE_ADDRESS,
+               "Disk read banks must fit between resident RAM and staging");
+#if defined(LINNET_ATA_DMA_MODE)
+extern void ln_pp_ata_disk_read_buffer(uint8_t *bytes);
+#endif
+static uint8_t *read_buffer,*send_buffer;
+static bool prefetched;
+#else
+#define READ_BANK_BYTES BUFFER_BYTES
+#endif
 static uint8_t wrapper[31];
 static uint32_t state,tag,residue,length,position,lba,blocks,block_bytes,block_shift,scale,capacity;
 static uint32_t batch_blocks;
@@ -51,12 +65,23 @@ static void failure(uint8_t key,uint8_t code) {
 static bool disk_request(enum ln_ata_op operation) {
     bool transfer=operation==LN_ATA_READ || operation==LN_ATA_WRITE;
     if(transfer){
-        batch_blocks=(operation==LN_ATA_READ?BUFFER_BYTES:write_batch_bytes)>>block_shift;
+        batch_blocks=(operation==LN_ATA_READ?READ_BANK_BYTES:write_batch_bytes)>>block_shift;
         if(batch_blocks>blocks)batch_blocks=blocks;
     }
+    uint8_t *data=transfer?buffer:0;
+#if defined(LINNET_IMAGE_OS)
+    if(operation==LN_ATA_READ){
+        uint8_t *first=(uint8_t *)ln_platform_uncached_address(READ_BANK_BASE);
+        read_buffer=read_buffer==first?first+READ_BANK_BYTES:first;
+        data=read_buffer;
+#if defined(LINNET_ATA_DMA_MODE)
+        ln_pp_ata_disk_read_buffer(data);
+#endif
+    }
+#endif
     return ln_ata_start(operation,operation==LN_ATA_READ || operation==LN_ATA_WRITE?(uint64_t)lba*scale:0,
         transfer?batch_blocks*scale:0,
-        operation==LN_ATA_READ || operation==LN_ATA_WRITE?buffer:0,ln_time_us()+15000000u);
+        data,ln_time_us()+15000000u);
 }
 static void reply(uint32_t bytes,uint32_t allocation) {
     if(!direction_in && residue){failure(5,0x24);return;}
@@ -172,7 +197,15 @@ static void step(void) {
             }
             failure(3,state==READ_WAIT?0x11:0x0c);return;
         }
-        if(state==READ_WAIT){length=batch_blocks*block_bytes;position=0;state=SEND;return;}
+        if(state==READ_WAIT){
+            length=batch_blocks*block_bytes;position=0;state=SEND;
+#if defined(LINNET_IMAGE_OS)
+            send_buffer=read_buffer;
+            lba+=batch_blocks;blocks-=batch_blocks;
+            prefetched=blocks && disk_request(LN_ATA_READ);
+#endif
+            return;
+        }
         if(state==FLUSH_WAIT){dirty=false;state=STATUS;return;}
         lba+=batch_blocks;blocks-=batch_blocks;position=0;
         if(blocks){batch_blocks=write_batch_bytes>>block_shift;if(batch_blocks>blocks)batch_blocks=blocks;length=batch_blocks*block_bytes;state=RECEIVE;}
@@ -191,13 +224,24 @@ static void step(void) {
             return;
         }
         uint32_t bytes=length-position;
-        bytes=(uint32_t)ln_pp_usb_storage_write(buffer+position,bytes);
+        const uint8_t *source=buffer;
+#if defined(LINNET_IMAGE_OS)
+        if(reading)source=send_buffer;
+#endif
+        bytes=(uint32_t)ln_pp_usb_storage_write(source+position,bytes);
         if(!bytes)return;
         position+=bytes;residue-=bytes;
         if(position==length) {
+#if !defined(LINNET_IMAGE_OS)
             if(reading){blocks-=batch_blocks;lba+=batch_blocks;}
+#endif
             if(reading && blocks) {
-                if(disk_request(LN_ATA_READ))state=READ_WAIT;else failure(3,0x11);
+#if defined(LINNET_IMAGE_OS)
+                if(!prefetched && !disk_request(LN_ATA_READ))failure(3,0x11);
+#else
+                if(!disk_request(LN_ATA_READ))failure(3,0x11);
+#endif
+                else state=READ_WAIT;
             } else if(residue && !(length&(ln_pp_usb_storage_packet_size()-1u)))state=SEND;
             else state=STATUS;
         }
