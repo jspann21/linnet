@@ -1,5 +1,6 @@
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
+from operator import itemgetter
 import struct
 import zlib
 from pathlib import Path
@@ -42,23 +43,27 @@ def _tilted_sources(native=True):
                        (x,y) for x in range(stride) for y in range(height))
         for x, y in coordinates:
             if x == width:
-                result.append(None)
+                result.append(-1)
                 continue
             step, sx, top, length = columns[width-1-x if mirror else x]
             sy = ((step >> 1)+(y-top)*step) >> 16
             sx = side-1-sx if mirror else sx
             index = sy*side+sx if native else sx*texture_height+sy
-            result.append(index if top <= y < top+length else None)
-    return result
+            result.append(index if top <= y < top+length else -1)
+    return itemgetter(*result)
 
 
 def _tilted_art(record, sources):
-    colors = struct.unpack_from('<256H', record)
-    pixels = [0 if index is None else colors[record[512+index]] for index in sources]
-    pixel_bytes = len(pixels)*2
+    # Translate each RGB565 byte plane in bulk. The last byte supplies black
+    # for projected coordinates outside the cover on both views.
+    indices = record[512:]
+    low = bytes(sources(indices.translate(record[:512:2]) + b'\0'))
+    high = bytes(sources(indices.translate(record[1:512:2]) + b'\0'))
+    pixel_bytes = len(low)*2
     result = bytearray((pixel_bytes+4+31) & ~31)
-    struct.pack_into(f'<{len(pixels)}H', result, 0, *pixels)
-    struct.pack_into('<I', result, pixel_bytes, zlib.crc32(result[:pixel_bytes]))
+    result[:pixel_bytes:2] = low
+    result[1:pixel_bytes:2] = high
+    struct.pack_into('<I', result, pixel_bytes, zlib.crc32(memoryview(result)[:pixel_bytes]))
     return result
 
 
@@ -174,12 +179,17 @@ def validate(path: Path, database: bytes) -> None:
                     zlib.crc32(record[256:], zlib.crc32(record[:252])) != struct.unpack_from('<I', record, 252)[0]):
                 raise ValueError('Invalid Cover Flow catalog record')
         hashes = []
+        tilted_tiles = []
         for _ in range(arts):
             record = reader.read(art_record)
             if len(record) != art_record or zlib.crc32(record[:end]) != struct.unpack_from('<I', record, end)[0]:
                 raise ValueError('Invalid Cover Flow artwork')
             if packed_at:
                 hashes.append(hashlib.sha256(record).digest())
+            elif tilted_at:
+                # The tilted layout caps the tile count. Keep those source
+                # tiles so both sections can be checked in disk order.
+                tilted_tiles.append(record)
         if packed_at:
             packed_header = reader.read(PACKED_HEADER)
             payload_bytes = packed_bytes - PACKED_HEADER
@@ -213,11 +223,8 @@ def validate(path: Path, database: bytes) -> None:
                 raise ValueError('Invalid packed artwork checksum')
         if tilted_at:
             sources = _tilted_sources(mapped)
-            for art in range(arts):
-                reader.seek(1024 + count*CATALOG + art*art_record)
-                expected = _tilted_art(reader.read(art_record), sources)
-                reader.seek(tilted_at + art*prepared_record)
-                if reader.read(prepared_record) != expected:
+            for tile in tilted_tiles:
+                if reader.read(prepared_record) != _tilted_art(tile, sources):
                     raise ValueError('Prepared tilted artwork differs from its native tile')
 
 
@@ -350,9 +357,8 @@ def prepare(database: bytes, root: Path, output: Path, *, originals: dict[int, I
                     path_offset, source_side, _, _, art_bytes = struct.unpack_from('<IHHII', database, art_at + art * 32 + 8)
                     path = text(path_offset)
                     raw = _bounded(root / path.lstrip('/'), art_bytes)
-                    pixels = struct.unpack(f'<{source_side * source_side}H', raw[:source_side * source_side * 2])
-                    cover = Image.new('RGB', (source_side, source_side))
-                    cover.putdata([((p >> 11) * 255 // 31, ((p >> 5) & 63) * 255 // 63, (p & 31) * 255 // 31) for p in pixels])
+                    # Pillow calls the little-endian RGB565 unpacker BGR;16.
+                    cover = Image.frombytes('RGB', (source_side, source_side), raw, 'raw', 'BGR;16')
                     cover = cover.resize((side, side), Image.Resampling.LANCZOS)
                 else:
                     draw = ImageDraw.Draw(cover)
@@ -456,14 +462,15 @@ def _prepare_tile(cover, palette, reflection_shape, height=128, art_record=ART_R
     gap = max(2, round(side / 48))
     reflection_height = height - side - gap
     reflection = ImageOps.flip(cover).crop((0, 0, side, reflection_height))
-    reflection_accent = [c * .18 for c in accent]
+    red, green, blue = (c * .18 for c in accent)
     for y in range(reflection_height):
         fade = (1 - y / reflection_height) ** 2
         row = reflection.crop((0, y, side, y + 1))
         row = Image.blend(Image.new('RGB', row.size), row, .48 * fade * (1 + .8 * y / reflection_height))
-        row.putdata([tuple(min(255, round(c + reflection_accent[channel] * reflection_shape[x] * fade))
-                     for channel, c in enumerate(pixel))
-                     for x, pixel in enumerate(row.getdata())])
+        # The blend contributes at most 48% and the accent at most 18%.
+        row.putdata([(round(r + red * shape * fade), round(g + green * shape * fade),
+                      round(b + blue * shape * fade))
+                     for (r, g, b), shape in zip(row.getdata(), reflection_shape)])
         tile.paste(row, (0, side + gap + y))
     indexed, rgb565 = _indexed_tile(tile)
     packed = bytearray(art_record)
