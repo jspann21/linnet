@@ -6,7 +6,7 @@ does not confer device codec support. Staged copies preserve original files.
 from __future__ import annotations
 
 import ctypes
-from collections import OrderedDict, deque
+from collections import Counter, OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextlib import nullcontext
 import os
@@ -94,6 +94,7 @@ COVER_NAMES = ("cover.png", "cover.jpg", "folder.jpg", "Folder.jpg")
 COVERFLOW_CACHE_MAX_ENTRIES = 4096  # At most 95 MiB of native tile payloads.
 RENDER_CACHE_MAX_ENTRIES = 2048  # At most 310 MiB of complete native playback + Cover Flow renders.
 METADATA_WORKERS = 8
+MP3_COUNT_VERSION = 2
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 
@@ -431,7 +432,7 @@ def _adts_header_ok(path: Path) -> bool:
 
 
 def _decoded_frames(path: Path, executable: str, *, recover: bool = False,
-                    codec: int | None = None, cancelled=lambda: False) -> int:
+                    codec: int | None = None, check_mp3_index=True, cancelled=lambda: False) -> int:
     """Count decoded samples, never estimate duration from bitrate/container time.
 
     No PCM is emitted. Decoding has a deadline; probe output is capped at 1 MiB.
@@ -443,7 +444,7 @@ def _decoded_frames(path: Path, executable: str, *, recover: bool = False,
     # share the disk. Keep a bounded I/O allowance as well as the decode budget.
     budget = max(30, min(600, 30 + path.stat().st_size // 65536)) if recover else 30
     indexed_bytes = None
-    if codec == CODECS["mp3"]:
+    if codec == CODECS["mp3"] and check_mp3_index:
         from .mp3_index import original_size
         indexed_bytes = original_size(path, checkpoint=lambda: _check_cancel(cancelled))
     if indexed_bytes is not None:
@@ -529,7 +530,9 @@ def _decoded_frames(path: Path, executable: str, *, recover: bool = False,
         if feed_error:
             raise feed_error[0]
     frames = 0
-    for line in output.splitlines():
+    # Most decoded frames have the same length. Validate each distinct row
+    # once, including the shorter first and last frames of gapless tracks.
+    for line, occurrences in Counter(bytes(output).splitlines()).items():
         if not line:
             continue
         if not re.fullmatch(rb"[1-9][0-9]{0,6},?", line):
@@ -537,7 +540,7 @@ def _decoded_frames(path: Path, executable: str, *, recover: bool = False,
         samples = int(line.rstrip(b","))
         if samples > 1048576:
             raise ValueError(f"{path}: decoded audio frame exceeds sample bound")
-        frames += samples
+        frames += samples * occurrences
     if not 0 < frames <= 0xFFFFFFFFFFFFFFFF:
         raise ValueError(f"{path}: missing or oversized decoded sample count")
     if indexed_bytes is not None:
@@ -641,69 +644,84 @@ def _probe(path: Path, executable: str, *, exact_frames: bool = True,
                  data_bytes=path.stat().st_size, tags=tags)
 
 
-def _mp3_header_frames(path: Path, info, cancelled=lambda: False, stream=None) -> int:
-    """Read an exact Xing/Info or VBRI sample count without scanning the MP3."""
-    rate = int(info.sample_rate)
-    # Mutagen only assigns a known bitrate mode after finding a Xing/Info or
-    # VBRI header. Headerless MP3s retain the full FFprobe scan fallback.
-    if not int(getattr(info, "bitrate_mode", 0)):
+def _mp3_tag_samples(prefix):
+    """Return decoded samples and declared MPEG bytes for a bounded first frame."""
+    from mutagen.mp3 import HeaderNotFoundError, MPEGFrame
+
+    probe = io.BytesIO(prefix)
+    try:
+        frame = MPEGFrame(probe)
+    except HeaderNotFoundError:
+        return None
+    end = probe.tell()
+    if frame.layer != 3 or not int(getattr(frame, 'bitrate_mode', 0)) or end + 4 > len(prefix):
+        return None
+    # The next audio header must agree on sync, MPEG version, layer and rate.
+    mask = 0xfffe0c00
+    if ((int.from_bytes(prefix[:4], 'big') ^ int.from_bytes(prefix[end:end + 4], 'big')) & mask
+            or prefix[end + 2] >> 4 in (0, 15)):
+        return None
+    data = prefix[:end]
+    samples_per_frame = 1152 if frame.version == 1 else 576
+    trim = 0
+    if getattr(frame, 'encoder_info', '') == 'FhG':
+        if len(data) < 54 or data[36:42] != b'VBRI\x00\x01':
+            return None
+        size, count = struct.unpack_from('>II', data, 46)
+    else:
+        offset = (21 if frame.mode == 3 else 36) if frame.version == 1 else (13 if frame.mode == 3 else 21)
+        if len(data) < offset + 16 or data[offset:offset + 4] not in (b'Xing', b'Info'):
+            return None
+        flags, count, size = struct.unpack_from('>III', data, offset + 4)
+        if flags & ~15 or flags & 3 != 3:
+            return None
+        cursor = offset + 16 + (100 if flags & 4 else 0) + (4 if flags & 8 else 0)
+        if cursor > len(data):
+            return None
+        if data[cursor:cursor + 4] in (b'LAME', b'Lavc', b'Lavf'):
+            if len(data) < cursor + 24:
+                return None
+            packed = int.from_bytes(data[cursor + 21:cursor + 24], 'big')
+            # FFmpeg skips encoder delay plus 529 samples at the start.
+            # Only padding beyond that decoder delay remains at the end.
+            trim = (packed >> 12) + max(529, packed & 4095)
+    # Standard Layer III frames occupy 24..1441 bytes; allow the tag frame.
+    if not count or not 24 * count <= size <= 1441 * (count + 1):
+        return None
+    samples = count * samples_per_frame - trim
+    return (samples, size) if samples > 0 else None
+
+
+def _mp3_header_frames(path: Path, info, cancelled=lambda: False, stream=None, tag_bytes=None) -> int:
+    """Use a validated Xing/Info or VBRI count, otherwise retain the full decoder."""
+    if not int(getattr(info, 'bitrate_mode', 0)) or info.layer != 3 or info.sketchy:
         return 0
-    if getattr(info, "encoder_info", "") == "FhG":
-        return round(float(info.length) * rate)
-    if int(getattr(info, "layer", 0)) != 3:
+    start = int(info.frame_offset)
+    if tag_bytes is not None and start != tag_bytes:
         return 0
-    version, mode = float(info.version), int(info.mode)
-    side = (21 if mode == 3 else 36) if version == 1 else (13 if mode == 3 else 21)
-    with path.open("rb") if stream is None else nullcontext(stream) as raw_stream:
-        stream = _CancellableReader(raw_stream, cancelled)
-        stream.seek(int(info.frame_offset) + side)
-        marker = stream.read(4)
-        if marker not in (b"Xing", b"Info"):
+    with path.open('rb') if stream is None else nullcontext(stream) as raw:
+        reader = _CancellableReader(raw, cancelled)
+        reader.seek(start)
+        # Largest standard Layer III frame is 1441 bytes, including padding.
+        parsed = _mp3_tag_samples(reader.read(1445))
+        if parsed is None:
             return 0
-        flags_raw = stream.read(4)
-        if len(flags_raw) != 4:
-            return 0
-        flags = int.from_bytes(flags_raw, "big")
-        if not flags & 1:
-            return 0
-        frames_raw = stream.read(4)
-        if len(frames_raw) != 4:
-            return 0
-        frame_count = int.from_bytes(frames_raw, "big")
-        byte_count = None
-        if flags & 2:
-            raw = stream.read(4)
-            if len(raw) != 4:
-                return 0
-            byte_count = int.from_bytes(raw, "big")
-        if flags & 4:
-            if len(stream.read(100)) != 100:
-                return 0
-        if flags & 8:
-            if len(stream.read(4)) != 4:
-                return 0
-        encoder, extension = stream.read(9), stream.read(27)
-    samples_per_frame = 1152 if version == 1 else 576
-    samples = frame_count * samples_per_frame
-    # A LAME-compatible extension carries gapless delay and padding. Validate
-    # its declared audio length before trusting those fields; FFmpeg's Lavc
-    # encoder writes the same extension with a different encoder label.
-    if (len(encoder) == 9 and len(extension) == 27 and extension[0] >> 4 == 0
-            and byte_count and int.from_bytes(extension[19:23], "big") == byte_count):
-        delay = (extension[12] << 4) | (extension[13] >> 4)
-        padding = ((extension[13] & 15) << 8) | extension[14]
-        if delay + padding < samples:
-            samples -= delay + padding
-    return samples if 0 < samples <= 0xFFFFFFFFFFFFFFFF else 0
+        samples, size = parsed
+        trailing = reader.seek(0, os.SEEK_END) - start - size
+        if trailing == 128:
+            reader.seek(-128, os.SEEK_END)
+            if reader.read(3) == b'TAG':
+                return samples
+        return samples if trailing == 0 else 0
 
 
 def _quick_frames(path: Path, info, codec_name: str, rate: int,
-                  cancelled=lambda: False, stream=None) -> int:
+                  cancelled=lambda: False, stream=None, tag_bytes=None) -> int:
     """Return exact container/header samples, or zero to request full probing."""
     if codec_name == "flac":
         frames = int(getattr(info, "total_samples", 0))
     elif codec_name == "mp3":
-        frames = _mp3_header_frames(path, info, cancelled, stream)
+        frames = _mp3_header_frames(path, info, cancelled, stream, tag_bytes)
     else:
         # Ogg uses the final granule position and WavPack uses its total-sample
         # header (or block indices), all of which Mutagen exposes as length.
@@ -1046,8 +1064,14 @@ def _quick_metadata(path: Path, cancelled=lambda: False, *, include_cover=False,
                       **mp4_config,
                       frames=(_mp4_frames(audio_track, reader, codec_name, audio.tags or {}, atoms, rate)
                               if codec_name in ('aac', 'alac') else
-                              _quick_frames(path, info, codec_name, rate, cancelled, stream)), data_offset=0,
+                              _quick_frames(path, info, codec_name, rate, cancelled, reader,
+                                            getattr(audio.tags, 'size', 0))), data_offset=0,
                       data_bytes=path.stat().st_size, tags=tags)
+        if device_file and suffix == '.mp3' and codec_name == 'mp3' and not result['frames']:
+            from .mp3_index import MAGIC
+            # The tag reader already fetched the footer. Only reopen it for
+            # full checkpoint verification when the index signature is present.
+            result['_check_mp3_index'] = reader.tail.getvalue()[-64:-56] == MAGIC
         if include_cover and type(audio).__name__ == 'EasyMP3':
             result['_embedded_cover'] = mp3_cover
         elif include_cover and type(audio).__name__ == 'MP4':
@@ -1219,6 +1243,8 @@ class _MetadataCache:
             value = json.loads(row[0])
             if not isinstance(value, dict) or value.pop('_source_stamp', None) != list(file_stamp(stat)):
                 return None
+            if value.get('codec') == CODECS['mp3'] and value.pop('_mp3_count_version', None) != MP3_COUNT_VERSION:
+                return None
             return value if self._valid(value, relative, stat) else None
         except (ValueError, TypeError, OverflowError):
             return None
@@ -1230,9 +1256,12 @@ class _MetadataCache:
         if self.connection is None:
             return
         try:
+            value = dict(metadata, _source_stamp=file_stamp(stat))
+            if value.get('codec') == CODECS['mp3']:
+                value['_mp3_count_version'] = MP3_COUNT_VERSION
             self.connection.execute("INSERT OR REPLACE INTO metadata VALUES (?,?,?,?,?,?)",
                 (self._source_key(source), relative, stat.st_size, stat.st_mtime_ns, "existing",
-                 json.dumps(dict(metadata, _source_stamp=file_stamp(stat)))))
+                 json.dumps(value)))
             # The cache is disposable; amortize durable writes across tracks.
             # close() also commits the final partial group on cancellation.
             self._written()
@@ -1739,8 +1768,9 @@ def _read_metadata(path: Path, ffprobe: str | None, existing: bool, cancelled=la
     if not metadata["frames"]:
         if not ffprobe:
             raise ValueError(f"{path}: track duration requires explicit ffprobe executable")
-        metadata["frames"] = _decoded_frames(path, ffprobe, recover=existing,
-                                               codec=metadata["codec"], cancelled=cancelled)
+        metadata["frames"] = _decoded_frames(path, ffprobe, recover=existing, codec=metadata["codec"],
+                                             check_mp3_index=metadata.pop('_check_mp3_index', True),
+                                             cancelled=cancelled)
     if include_cover and '_embedded_cover' not in metadata:
         metadata['_embedded_cover'] = _embedded_cover(path)
     _check_cancel(cancelled)
