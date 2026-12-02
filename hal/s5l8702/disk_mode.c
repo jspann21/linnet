@@ -20,6 +20,7 @@ enum { WRITE_BUFFER_BYTES=LINNET_ATA_MAX_WRITE_SECTORS*512u, USB_SEND_BYTES=1638
 static uint8_t buffer[WRITE_BUFFER_BYTES>READ_BUFFER_BYTES?WRITE_BUFFER_BYTES:READ_BUFFER_BYTES] __attribute__((aligned(32)));
 #if defined(LINNET_IMAGE_OS) && !defined(LINNET_SRAM_MONITOR)
 static uint8_t *read_buffer=buffer;
+static uint32_t read_send_limit;
 #else
 #define read_buffer buffer
 #endif
@@ -46,11 +47,19 @@ static bool disk_request(enum ln_ata_op operation) {
         if(batch_blocks>blocks)batch_blocks=blocks;
     }
     uint64_t sector=transfer?(uint64_t)lba*scale:0;
-    uint32_t sectors=transfer?batch_blocks*scale:0;
 #if defined(LINNET_IMAGE_OS) && !defined(LINNET_SRAM_MONITOR)
-    /* USB copies into its private TX buffer before the next ATA read. */
-    if(operation==LN_ATA_READ)read_buffer=ln_s5l_ata_disk_read_buffer(sector,sectors,buffer);
+    /* While USB sends this bank, ATA can fill the other. A short or unaligned
+     * fallback must fit the ordinary shared CPU buffer. */
+    if(operation==LN_ATA_READ){
+        read_send_limit=ln_s5l_usb_disk_read_limit();
+        uint32_t bulk=read_send_limit>>block_shift;
+        if(bulk>blocks)bulk=blocks;
+        read_buffer=ln_s5l_ata_disk_read_buffer(sector,bulk*scale,buffer);
+        if(read_buffer!=buffer)batch_blocks=bulk;
+        else if(read_send_limit>USB_SEND_BYTES)read_send_limit=USB_SEND_BYTES;
+    }
 #endif
+    uint32_t sectors=transfer?batch_blocks*scale:0;
     return ln_ata_start(operation,sector,sectors,operation==LN_ATA_READ?read_buffer:transfer?buffer:0,ln_time_us()+15000000u);
 }
 static void reply(uint32_t bytes,uint32_t allocation) {
@@ -184,7 +193,11 @@ static void step(void) {
         if(position==sizeof(wrapper))command();
     } else if(state==SEND) {
         uint32_t bytes=length-position;
-        if(bytes>USB_SEND_BYTES)bytes=USB_SEND_BYTES;
+        uint32_t limit=USB_SEND_BYTES;
+#if defined(LINNET_IMAGE_OS) && !defined(LINNET_SRAM_MONITOR)
+        if(reading)limit=read_send_limit;
+#endif
+        if(bytes>limit)bytes=limit;
         if(!ln_s5l_usb_storage_write((reading?read_buffer:buffer)+position,bytes))return;
         position+=bytes;residue-=bytes;
         if(position==length) {

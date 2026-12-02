@@ -28,6 +28,11 @@ SECTIONS {
   . += 1024; __fiq_stack = .; . += 32768; __stack_top = .;
  } > RAM
  .cover_low (NOLOAD) : { *(.cover_low) } > COVER_LOW
+#if defined(LINNET_IMAGE_OS)
+ /* Disk Mode has exclusive ownership of RAM and always exits through reset. */
+ ln_s5l_disk_read_banks = ORIGIN(COVER_LOW);
+ ln_s5l_disk_read_limit = ORIGIN(COVER_LOW) + LENGTH(COVER_LOW);
+#endif
  .cover_high (NOLOAD) : { *(.cover_high) } > COVER_HIGH
  .cover_catalog (NOLOAD) : { *(.cover_catalog) } > COVER_CATALOG
  .music_titles (NOLOAD) : { *(.music_titles) } > TITLES

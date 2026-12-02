@@ -1,6 +1,7 @@
 #include "hal/api/usb.h"
 #include "hal/api/power.h"
 #include "hal/s5l8702/usb.h"
+#include "hal/s5l8702/disk_mode.h"
 #include "hal/s5l8702/registers.h"
 #include "boot/include/linnet_bytes.h"
 #include "hal/arm926/cache.h"
@@ -340,11 +341,30 @@ bool ln_s5l_usb_storage_reset_complete(void) {
     /* BOT reset preserves halt/toggle state. CLEAR_FEATURE resets DATA0. */
     storage_reset=false;reply_control(0,0,0);arm_rx();return true;
 }
+#if defined(LINNET_IMAGE_OS) && !defined(LINNET_SRAM_MONITOR)
+uint32_t ln_s5l_usb_disk_read_limit(void){
+    uint32_t config=LN_DWC(0x4c);
+    uint32_t bytes=(1u<<(11u+(config&15u)))-1u;
+    uint32_t packets=(1u<<(4u+((config>>4)&7u)))-1u;
+    if(bytes>packets*packet_size)bytes=packets*packet_size;
+    if(bytes>LN_S5L_DISK_READ_BYTES)bytes=LN_S5L_DISK_READ_BYTES;
+    return bytes&~(packet_size-1u);
+}
+#endif
 bool ln_s5l_usb_storage_write(const uint8_t *data,size_t size) {
-    if(!storage_mode || storage_reset || !ln_usb_connected() || tx_active || size>sizeof(transmit) || (size&&!data))return false;
-    if(size)copy(transmit,data,(uint32_t)size);
-    ln_arm926_data_clean_range(transmit,(uint32_t)size);
-    LN_DWC_IN(3,0x14)=(uint32_t)(uintptr_t)transmit;
+    if(!storage_mode || storage_reset || !ln_usb_connected() || tx_active || (size&&!data))return false;
+#if defined(LINNET_IMAGE_OS) && !defined(LINNET_SRAM_MONITOR)
+    if(ln_s5l_ata_disk_read_owned(data)){
+        if(size>LN_S5L_DISK_READ_BYTES)return false;
+    }else
+#endif
+    {
+        if(size>sizeof transmit)return false;
+        if(size)copy(transmit,data,(uint32_t)size);
+        data=transmit;
+    }
+    ln_arm926_data_clean_range(data,(uint32_t)size);
+    LN_DWC_IN(3,0x14)=(uint32_t)(uintptr_t)data;
     uint32_t packets=size?(uint32_t)((size+packet_size-1u)>>(packet_size==512?9:6)):1u;
     LN_DWC_IN(3,0x10)=(packets<<19)|(uint32_t)size;barrier();
     tx_active=true;tx_zlp=false;tx_started=ln_time_us();LN_DWC_IN(3,0)|=ENABLE|CNAK;return true;

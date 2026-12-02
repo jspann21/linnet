@@ -6,6 +6,7 @@
 #if !defined(LINNET_SRAM_MONITOR)
 #include "hal/arm926/cache.h"
 static uint8_t dma_buffer[16384] __attribute__((aligned(32)));
+static uint8_t *dma_data;
 static bool dma_enabled,dma_active,dma_request;
 #endif
 #define ATA(offset) LN_REG(0x38700000u+(offset))
@@ -41,10 +42,15 @@ static uint32_t physical_remaining,physical_done,physical_count,physical_deadlin
 #endif
 static bool physical_active;
 #if defined(LINNET_IMAGE_OS) && !defined(LINNET_SRAM_MONITOR)
+extern uint8_t ln_s5l_disk_read_banks[2][LN_S5L_DISK_READ_BYTES],ln_s5l_disk_read_limit[];
+static uint8_t *disk_read_bank;
+bool ln_s5l_ata_disk_read_owned(const uint8_t *buffer){return buffer&&buffer==disk_read_bank;}
 uint8_t *ln_s5l_ata_disk_read_buffer(uint64_t lba,uint32_t sectors,uint8_t *fallback){
-    if(!dma_enabled||sectors!=sizeof dma_buffer/512u||(lba&(physical_sectors-1u))||
-       (lba<0x10000000u&&sectors>0x10000000u-lba)||(ln_arm926_cache_control()&5u))return fallback;
-    return dma_buffer;
+    if(!dma_enabled||!sectors||sectors>LN_S5L_DISK_READ_BYTES/512u||((lba|sectors)&(physical_sectors-1u))||
+       (lba<0x10000000u&&sectors>0x10000000u-lba)||(ln_arm926_cache_control()&5u)||
+       (uintptr_t)(ln_s5l_disk_read_banks+2)>(uintptr_t)ln_s5l_disk_read_limit)return fallback;
+    disk_read_bank=disk_read_bank==ln_s5l_disk_read_banks[0]?ln_s5l_disk_read_banks[1]:ln_s5l_disk_read_banks[0];
+    return disk_read_bank;
 }
 #endif
 static uint8_t *physical_data;
@@ -198,7 +204,11 @@ static bool issue(void) {
     if(command_left>256u)command_left=256u;
 #if !defined(LINNET_SRAM_MONITOR)
     dma_request=dma_enabled;
-    if(dma_request&&command_left>sizeof dma_buffer/512u)command_left=sizeof dma_buffer/512u;
+    dma_data=dma_buffer;
+#if defined(LINNET_IMAGE_OS)
+    if(operation==LN_ATA_READ&&ln_s5l_ata_disk_read_owned(data))dma_data=data;
+#endif
+    if(dma_request&&dma_data==dma_buffer&&command_left>sizeof dma_buffer/512u)command_left=sizeof dma_buffer/512u;
 #endif
     if(!extended && command_left>0x10000000u-sector)command_left=(uint32_t)(0x10000000u-sector);
     if(!put(0x6c,extended?0x40:(uint16_t)(0xe0|((sector>>24)&15))))return false;
@@ -282,9 +292,11 @@ static void step_io(uint32_t now) {
         ATA(8)=2;ATA(0x18)&=~0x100cu;ATA(0x14)=0;ATA(0x10)=31;dma_active=false;
         uint32_t bytes=command_left*512u;
         if(operation==LN_ATA_READ){
-            if(!ln_arm926_data_invalidate_range(dma_buffer,bytes)){finish(LN_ATA_IO);return;}
-            extern void ln_memory_copy(void *,const void *,uint32_t);
-            if(data+done*512u!=dma_buffer)ln_memory_copy(data+done*512u,dma_buffer,bytes);
+            if(dma_data==dma_buffer){
+                if(!ln_arm926_data_invalidate_range(dma_buffer,bytes)){finish(LN_ATA_IO);return;}
+                extern void ln_memory_copy(void *,const void *,uint32_t);
+                ln_memory_copy(data+done*512u,dma_buffer,bytes);
+            }
             info.sectors_read+=command_left-1u;
         }else info.sectors_written+=command_left-1u;
         done+=command_left-1u;sector+=command_left-1u;
@@ -345,9 +357,9 @@ static void step_io(uint32_t now) {
                 extern void ln_memory_copy(void *,const void *,uint32_t);
                 ln_memory_copy(dma_buffer,data+done*512u,bytes);
             }
-            ln_arm926_data_clean_range(dma_buffer,bytes);
+            ln_arm926_data_clean_range(dma_data,bytes);
             uint32_t address=operation==LN_ATA_WRITE?0x44u:0x3cu;
-            ATA(address)=(uint32_t)(uintptr_t)dma_buffer;ATA(address+4u)=bytes;ATA(0x34)=bytes-1u;
+            ATA(address)=(uint32_t)(uintptr_t)dma_data;ATA(address+4u)=bytes;ATA(0x34)=bytes-1u;
             ATA(0x18)=(ATA(0x18)&~0x190u)|0x60cu|(operation==LN_ATA_WRITE?0x10u:0u);
             ATA(0x10)=31;ATA(0x14)=1;dma_active=true;phase=DMA_WAIT;ATA(8)=1;return;
         }
