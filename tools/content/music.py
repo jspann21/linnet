@@ -431,11 +431,25 @@ def _adts_header_ok(path: Path) -> bool:
             b[6] & 3 == 0 and 8 <= frame_bytes <= path.stat().st_size)
 
 
+def _probe_samples(data, path):
+    frames = 0
+    for line, occurrences in Counter(data.splitlines()).items():
+        if not line:
+            continue
+        if not re.fullmatch(rb"[1-9][0-9]{0,6},?", line):
+            raise ValueError(f"{path}: invalid decoded sample count or audio decode error")
+        samples = int(line.rstrip(b","))
+        if samples > 1048576:
+            raise ValueError(f"{path}: decoded audio frame exceeds sample bound")
+        frames += samples * occurrences
+    return frames
+
+
 def _decoded_frames(path: Path, executable: str, *, recover: bool = False,
                     codec: int | None = None, check_mp3_index=True, cancelled=lambda: False) -> int:
     """Count decoded samples, never estimate duration from bitrate/container time.
 
-    No PCM is emitted. Decoding has a deadline; probe output is capped at 1 MiB.
+    No PCM is emitted. Count probe rows in bounded chunks with a decode deadline.
     Decode errors reject staged imports. Existing tracks may recover damaged
     packets, matching playback; count only samples actually decoded. Missing
     sample counts, fatal failures and exceeded budgets always reject the import.
@@ -502,12 +516,15 @@ def _decoded_frames(path: Path, executable: str, *, recover: bool = False,
         timer = threading.Timer(budget, expire)
         timer.daemon = True
         timer.start()
-        output = bytearray()
+        frames = 0
+        pending = b""
         try:
-            while chunk := process.stdout.read(4096):
-                output.extend(chunk)
-                if len(output) > 1024 * 1024:
-                    raise ValueError(f"{path}: decoded sample-count output exceeds limit")
+            while chunk := process.stdout.read(32768):
+                lines, _, pending = (pending + chunk).rpartition(b"\n")
+                if len(pending) > 9:  # Seven digits, optional comma and CR.
+                    raise ValueError(f"{path}: invalid decoded sample-count row")
+                frames += _probe_samples(lines, path)
+            frames += _probe_samples(pending, path)
             returncode = process.wait()
             _check_cancel(cancelled, was_cancelled)
             if timed_out.is_set():
@@ -529,18 +546,6 @@ def _decoded_frames(path: Path, executable: str, *, recover: bool = False,
                     raise TimeoutError(f"{path}: MP3 verification reader did not stop")
         if feed_error:
             raise feed_error[0]
-    frames = 0
-    # Most decoded frames have the same length. Validate each distinct row
-    # once, including the shorter first and last frames of gapless tracks.
-    for line, occurrences in Counter(bytes(output).splitlines()).items():
-        if not line:
-            continue
-        if not re.fullmatch(rb"[1-9][0-9]{0,6},?", line):
-            raise ValueError(f"{path}: invalid decoded sample count or audio decode error")
-        samples = int(line.rstrip(b","))
-        if samples > 1048576:
-            raise ValueError(f"{path}: decoded audio frame exceeds sample bound")
-        frames += samples * occurrences
     if not 0 < frames <= 0xFFFFFFFFFFFFFFFF:
         raise ValueError(f"{path}: missing or oversized decoded sample count")
     if indexed_bytes is not None:
