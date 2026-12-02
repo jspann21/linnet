@@ -263,9 +263,10 @@ static int first_frame(struct ln_mp3 *d)
     uint32_t delay=((uint32_t)b[cursor+21]<<4)|(b[cursor+22]>>4);
     uint32_t padding=((uint32_t)(b[cursor+22]&15)<<8)|b[cursor+23];
     uint64_t samples=(uint64_t)count*(low?576u:1152u);
-    if(delay>2880||padding<529||padding>2304||samples<=delay+padding)return 1;
-    d->lead_trim=delay+529u;d->tail_trim=padding-529u;d->trim_remaining=d->lead_trim;
-    d->total_frames=samples-delay-padding;d->gapless=true;return 1;
+    uint32_t lead=delay+529u,tail=padding>529u?padding-529u:0u;
+    if(samples<=lead+tail)return 1;
+    d->lead_trim=lead;d->tail_trim=tail;d->trim_remaining=lead;
+    d->total_frames=samples-lead-tail;d->gapless=true;return 1;
 }
 /* Drain at most one synthesized MPEG frame, bounded by caller capacity.
  * Sharing this path lets a newly synthesized frame reach the PCM ring without
