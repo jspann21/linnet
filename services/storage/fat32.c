@@ -68,6 +68,12 @@ static void seek_map_position(struct ln_fat32*f,uint32_t target){
     f->cluster=m->anchors[at].cluster+within;f->logical_cluster=first+within;
 }
 #if defined(LINNET_TARGET_CLASSIC6G_N25) && defined(LINNET_IMAGE_OS)
+#define MAPPED_READ_LIMIT 192u
+#elif defined(LINNET_TARGET_VIDEO5G_M25) && defined(LINNET_IMAGE_OS)
+/* One PP5022 DMA buffer per coalesced read. */
+#define MAPPED_READ_LIMIT 128u
+#endif
+#if defined(MAPPED_READ_LIMIT)
 static uint32_t mapped_read_sectors(const struct ln_fat32 *f,uint32_t sectors,uint32_t available){
     if(sectors<=available||f->seek_slot>=LN_FAT32_SEEK_MAPS)return available;
     const struct ln_fat32_seek_map *map=&f->seek_maps[f->seek_slot];
@@ -684,8 +690,11 @@ set_chain_cached:
             uint32_t cluster_sectors=(512u*f->sectors_per_cluster-f->within)/512u;
             uint32_t limit=f->operation==OP_READ?192u:8u;
             if(sectors>limit)sectors=limit;
-#if defined(LINNET_TARGET_CLASSIC6G_N25) && defined(LINNET_IMAGE_OS)
-            if(f->operation==OP_READ)cluster_sectors=mapped_read_sectors(f,sectors,cluster_sectors);
+#if defined(MAPPED_READ_LIMIT)
+            if(f->operation==OP_READ){
+                if(sectors>MAPPED_READ_LIMIT)sectors=MAPPED_READ_LIMIT;
+                cluster_sectors=mapped_read_sectors(f,sectors,cluster_sectors);
+            }
 #endif
             if(sectors>cluster_sectors)sectors=cluster_sectors;
             if(sectors){
@@ -693,7 +702,7 @@ set_chain_cached:
                     f->buffer+f->transferred,sectors,f->generation);
                 if(result!=1){if(result)result=LN_FAT32_IO;break;}
                 bytes=sectors*512u;f->transferred+=bytes;f->within+=bytes;
-#if defined(LINNET_TARGET_CLASSIC6G_N25) && defined(LINNET_IMAGE_OS)
+#if defined(MAPPED_READ_LIMIT)
                 /* Keep the cursor in the last cluster transferred. At its end
                  * the normal FAT path resolves the next (possibly fragmented) edge. */
                 uint32_t crossed=(f->within-1u)>>(9u+f->cluster_shift);
