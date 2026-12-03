@@ -962,6 +962,11 @@ void ln_coverflow_step(bool allow_read){
      * each schedule another pass. Check the library before trusting its rows. */
     if(phase==READY&&packed_mode&&!visible&&io_due==NONE&&catalog_loaded==count&&
        count<=catalog_capacity&&status==LN_LIBRARY_READY&&identity())return;
+#elif defined(LINNET_TARGET_CLASSIC6G_N25)
+    /* Hidden raw artwork has no decode work. Once the current window is
+     * warm, navigation or catalog release schedules its next check. */
+    if(phase==READY&&!packed_mode&&!visible&&io_due==NONE&&!art_remaining&&!tilted_waiting()&&
+       catalog_loaded==count&&count<=catalog_capacity&&status==LN_LIBRARY_READY&&identity())return;
 #endif
     if(!allow_read||status!=LN_LIBRARY_READY){
         io_due=now+10000u;return;
