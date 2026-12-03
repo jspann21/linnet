@@ -98,7 +98,7 @@ METADATA_WORKERS = 8
 # Device tag parsers make short, discontinuous reads. Python's default file
 # buffer on Windows can read 128 KiB of audio at each new position.
 DEVICE_METADATA_BUFFER = 8192
-MP3_COUNT_VERSION = 2
+MP3_COUNT_VERSION = 3
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 
@@ -758,40 +758,17 @@ def _mp3_tag_samples(prefix):
     return (samples, size) if samples > 0 else None
 
 
-def _mp3_tagged_tail(data):
-    """Validate tags that begin exactly where the MPEG header says audio ends."""
-    if len(data) >= 128 and data[-128:-125] == b'TAG':
-        data = data[:-128]
-    if not data:
-        return True
-    if data.startswith(b'LYRICSBEGIN') and data.endswith(b'LYRICS200'):
-        size = data[-15:-9]
-        end = len(data) - 15
-        if not size.isdigit() or int(size) != end:
-            return False
-        at = 11
-        while at + 8 <= end:
-            if not re.fullmatch(rb'[A-Z]{3}[0-9]{5}', data[at:at+8]):
-                return False
-            at += 8 + int(data[at+3:at+8])
-        return at == end
-    if len(data) >= 64 and data[:8] == data[-32:-24] == b'APETAGEX':
-        version, size, items, flags = struct.unpack_from('<4I', data, 8)
-        if (version != 2000 or size != len(data) - 32 or flags != 0xa0000000 or
-                data[8:20] != data[-24:-12] or data[-12:-8] != b'\x00\x00\x00\x80' or
-                data[24:32] != bytes(8) or data[-8:] != bytes(8)):
-            return False
-        at, end = 32, len(data) - 32
-        for _ in range(items):
-            if at + 10 >= end:
-                return False
-            length, flags = struct.unpack_from('<II', data, at)
-            key_end = data.find(b'\0', at + 8, min(end, at + 264))
-            if flags & ~7 or key_end < 0 or not re.fullmatch(rb'[ -~]{2,255}', data[at+8:key_end]):
-                return False
-            at = key_end + 1 + length
-        return at == end
-    return False
+def _legacy_mp3_trailer(path, size):
+    """Find the two trailer types accepted by version 2 of the sample-count cache."""
+    count = min(size, 160)  # APE footer or Lyrics3 marker, possibly followed by ID3v1.
+    with path.open('rb', buffering=0) as stream:
+        stream.seek(-count, os.SEEK_END)
+        tail = stream.read(count)
+    if len(tail) != count:
+        raise OSError(f"{path}: incomplete MP3 footer during cache upgrade")
+    if tail[-128:-125] == b'TAG':
+        tail = tail[:-128]
+    return tail.endswith(b'LYRICS200') or tail[-32:-24] == b'APETAGEX'
 
 
 def _mp3_header_frames(reader, info, tag_bytes, *, gapless=None) -> int:
@@ -819,13 +796,8 @@ def _mp3_header_frames(reader, info, tag_bytes, *, gapless=None) -> int:
         reader.seek(-128, os.SEEK_END)
         if reader.read(3) == b'TAG':
             return samples
-    # Extra bytes can also mean a damaged stream. Require iTunes and
-    # Xing to agree on the exact decoded count before accepting a trailer.
-    if gapless and samples == gapless[1] and 0 < trailing <= min(65536, size // 32):
-        reader.seek(start + size)
-        tail = reader.read(trailing)
-        if len(tail) == trailing and _mp3_tagged_tail(tail):
-            return samples
+    # Timing tags can agree even with broken MPEG frames inside the declared
+    # span. Extra trailers require the decoder's actual sample count.
     return 0
 
 
@@ -1517,7 +1489,9 @@ class _MetadataCache:
             value = json.loads(row[0])
             if not isinstance(value, dict) or value.pop('_source_stamp', None) != list(file_stamp(stat)):
                 return None
-            if value.get('codec') == CODECS['mp3'] and value.pop('_mp3_count_version', None) != MP3_COUNT_VERSION:
+            version = value.pop('_mp3_count_version', None)
+            upgrade = value.get('codec') == CODECS['mp3'] and version != MP3_COUNT_VERSION
+            if upgrade and (version != 2 or _legacy_mp3_trailer(source / relative, stat.st_size)):
                 return None
             if '_itunes_gapless' in value:
                 saved = value['_itunes_gapless']
@@ -1528,7 +1502,11 @@ class _MetadataCache:
                     if (saved.keys() != {'bytes', 'mtime', 'rate', 'bitrate', 'samples', 'tail'} or
                             any(mp3_gapless.get(k) != v for k, v in saved.items())):
                         return None
-            return value if self._valid(value, relative, stat) else None
+            if not self._valid(value, relative, stat):
+                return None
+            if upgrade:
+                self.put(source, relative, stat, value)
+            return value
         except (ValueError, TypeError, OverflowError):
             return None
         except sqlite3.Error:
