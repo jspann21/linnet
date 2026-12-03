@@ -2,7 +2,8 @@
 #define LINNET_MUSIC_HISTORY_PAGES_H
 #include "journal_pages.h"
 const struct ln_history_page *ln_paged_history_page(uint32_t index);
-#if LINNET_TARGET_NUMBER==25u
+#if defined(LINNET_TARGET_VIDEO5G_M25) || defined(LINNET_TARGET_CLASSIC6G_N25)
+#define LN_HISTORY_SCAN_CACHE 1
 /* Pure readiness query; never requests a page or changes cache age. */
 bool ln_paged_history_page_waiting(uint32_t index);
 /* Pure, synchronous snapshot of a fully covered resident played set. The

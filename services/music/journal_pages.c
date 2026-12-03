@@ -2,7 +2,8 @@
 #include "journal_pages.h"
 #include "boot/include/linnet_boot.h"
 static uint32_t crc(const uint8_t *p){return ln_crc32(p,4092);}
-#if defined(LINNET_TARGET_VIDEO5G_M25)
+#if defined(LINNET_TARGET_VIDEO5G_M25) || defined(LINNET_TARGET_CLASSIC6G_N25)
+#define LN_HISTORY_FAST_EMPTY_PAGE 1
 /* Completed page buffers can be compared a word at a time. memcpy preserves
  * aliasing rules; unaligned inputs and every trailing byte retain byte checks. */
 static bool bytes_equal(const uint8_t *a,const uint8_t *b,uint32_t bytes){
@@ -53,12 +54,12 @@ static void record(const uint8_t *p,struct ln_music_journal_record *r){r->id=ln_
 static bool valid(const uint8_t *p,uint32_t index,const uint8_t epoch[16]){
     if(!p||ln_read_le32(p)!=0x45475048u||ln_read_le32(p+4)!=0x00400000u||ln_read_le32(p+8)!=index||ln_read_le32(p+16)>125||
        !bytes_equal(p+40,epoch,16)||!bytes_zero(p+56,8)
-#if !defined(LINNET_TARGET_VIDEO5G_M25)
+#if !defined(LN_HISTORY_FAST_EMPTY_PAGE)
        ||ln_read_le32(p+4092)!=crc(p)
 #endif
        )return false;
     uint32_t n=ln_read_le32(p+16);
-#if defined(LINNET_TARGET_VIDEO5G_M25)
+#if defined(LN_HISTORY_FAST_EMPTY_PAGE)
     if(!n){
         if(!bytes_zero(p+64,4028)||ln_read_le32(p+4092)!=empty_page_crc(p))return false;
     }else if(ln_read_le32(p+4092)!=crc(p))return false;
@@ -66,7 +67,7 @@ static bool valid(const uint8_t *p,uint32_t index,const uint8_t epoch[16]){
     for(uint32_t i=0;i<128;i++)if(((p[24+i/8]>>(i&7))&1u)!=(i<n))return false;
     for(uint32_t i=0;i<n;i++){struct ln_music_journal_record r;record(p+64+i*32,&r);if(!valid_record(&r))return false;
         for(uint32_t j=0;j<i;j++)if(ln_read_le64(p+64+j*32)==r.id)return false;}
-#if defined(LINNET_TARGET_VIDEO5G_M25)
+#if defined(LN_HISTORY_FAST_EMPTY_PAGE)
     if(!n)return true; /* The entire empty tail was already proved zero. */
 #endif
     return bytes_zero(p+64+n*32,4092-64-n*32);

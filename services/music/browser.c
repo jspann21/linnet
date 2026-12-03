@@ -90,7 +90,7 @@ static bool recent_cached(void){
     else changed();
     return true;
 }
-#if LINNET_TARGET_NUMBER==25u
+#if LN_HISTORY_SCAN_CACHE
 static bool most_played_cached(void){
     if(!b.activity_scanning||b.activity_kind!=12u||b.job!=NONE||
        b.choosing||b.exporting||b.expanding||b.resolving||
@@ -212,7 +212,14 @@ const char *ln_music_browser_label(uint32_t n){
 }
 void ln_music_browser_visible_rows(uint32_t n){b.visible=n?n:1;if(b.visible>LN_MUSIC_BROWSER_ROWS)b.visible=LN_MUSIC_BROWSER_ROWS;}
 void ln_music_browser_window(uint32_t n){b.first=b.here.first=n;}
-static void groups(uint32_t kind){enter(GROUPS,kind==8?"Recently Added":categories[kind]);b.here.kind=kind;if(ln_music_library_group_range(kind,&b.here.lower,&b.here.count)){b.range=0;return;}b.range=1;b.lo=0;b.hi=ln_music_library_group_count();}
+static void groups(uint32_t kind){
+    enter(GROUPS,kind==8?"Recently Added":categories[kind]);b.here.kind=kind;
+    if(ln_music_library_group_range(kind,&b.here.lower,&b.here.count)){
+        b.range=0;b.recent_open=kind==8&&b.here.count;
+        return;
+    }
+    b.range=1;b.lo=0;b.hi=ln_music_library_group_count();
+}
 static void name_begin(bool rename){
     b.renaming=rename;b.name_length=0;
     const char *name=rename?b.draft.name:"";while(name[b.name_length]&&b.name_length<31){b.name[b.name_length]=name[b.name_length];b.name_length++;}b.name[b.name_length]=0;
@@ -334,7 +341,7 @@ bool ln_music_browser_select(uint32_t n){
         b.jump_binary=n&&(b.here.view==GROUPS||b.here.view==ALBUM_ARTISTS||(b.here.view==TRACKS&&!b.here.kind)||(b.here.view==ACTIVITY&&(b.activity_kind==9||b.activity_kind==10)));(void)jump_cached();changed();return true;}
     if(b.here.view==CATEGORIES||b.here.view==MORE){n=ln_music_menu_category(b.here.view==MORE,n);if(n==LN_MUSIC_COVER_FLOW){b.coverflow=true;return true;}if(n==LN_MUSIC_MORE){if(!push())return false;enter(MORE,"More Music");return true;}if(n>=15)return false;if(n==14){if(!push())return false;enter(ALBUM_ARTISTS,"Album Artists");catalog_begin(true);return true;}if(n>=9&&n<=12){if(!push())return false;enter(ACTIVITY,categories[n]);b.activity_kind=n;b.activity_count=b.activity_scan=b.activity_page=b.scan_id_count=b.scan_id_at=0;b.activity_scanning=!activity_empty();b.activity_indexed=b.activity_waiting=b.activity_overflow=false;
         b.activity_id_index_tried=false;
-#if LINNET_TARGET_NUMBER==25u
+#if LN_HISTORY_SCAN_CACHE
         if(most_played_cached())return true;
 #endif
         if(n!=11u&&b.activity_scanning)__builtin_memset(activity_data.filter,0,sizeof activity_data.filter);
@@ -412,7 +419,7 @@ bool ln_music_browser_waiting(void){
            ln_music_history_record_ready(b.favorite_id))return false;
         return true;
     }
-#if LINNET_TARGET_NUMBER==25u
+#if LN_HISTORY_SCAN_CACHE
     if(b.here.view==ACTIVITY&&b.activity_scanning&&b.activity_page<LN_HISTORY_PAGE_COUNT&&
        !ln_music_history_error()&&
        ((b.activity_kind==9&&ln_paged_history_favorite_page(b.activity_page))||

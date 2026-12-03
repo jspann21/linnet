@@ -44,10 +44,8 @@ void ln_storage_step(void);
 /* Executive-only entry: full runtime must run after the bounded storage step. */
 void ln_storage_step_deferred(void);
 bool ln_storage_busy(void);
-#if LINNET_TARGET_NUMBER==25u
 /* Advisory only: fixed reads still validate and acquire their owner on admission. */
 bool ln_storage_async_read_available(void);
-#endif
 bool ln_storage_mounted(void);
 #if defined(LINNET_TARGET_VIDEO5G_M25) && defined(LINNET_IMAGE_OS)
 #include "services/storage/resident.h"

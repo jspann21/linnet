@@ -144,7 +144,7 @@ const struct ln_history_page *ln_paged_history_page(uint32_t index){
     if(!h.wanted&&h.phase==IDLE){h.wanted=h.scanning=true;h.index=index;h.probe=0;}
     return 0;
 }
-#if LINNET_TARGET_NUMBER==25u
+#if LN_HISTORY_SCAN_CACHE
 bool ln_paged_history_page_waiting(uint32_t index){
     if(h.error||index>=LN_HISTORY_PAGE_COUNT)return false;
     for(uint32_t i=0;i<4;i++)if(h.cache[i].ready&&h.cache[i].index==index)return false;
@@ -232,14 +232,14 @@ uint32_t ln_paged_history_deadline(uint32_t now,bool may_read,bool may_write){
     uint32_t idle=now+200000u;
     if(h.error||ln_storage_busy()||!ln_storage_mounted())return idle;
     if(h.phase==SUPER_A||h.phase==SUPER_B||h.phase==PAGE_A||h.phase==PAGE_B){
-#if LINNET_TARGET_NUMBER==25u
+#if LN_HISTORY_SCAN_CACHE
         if(may_read&&ln_storage_async_read_available())return now;
 #endif
         return may_read?now+1000u:idle;
     }
     if(h.phase>=PUBLISH&&h.phase<=ACK)return may_write?now+1000u:idle;
     if(h.phase!=IDLE)return idle;
-#if LINNET_TARGET_NUMBER==25u
+#if LN_HISTORY_SCAN_CACHE
     /* Match step's read-before-write priority. RAM windows can advance even
      * while another asynchronous media owner prevents a new fixed read. */
     if(may_read&&h.wanted){
