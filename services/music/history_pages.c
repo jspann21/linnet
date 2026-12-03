@@ -227,6 +227,15 @@ static void start_io(uint32_t operation,uint32_t file,uint32_t offset,uint8_t *b
     if(result<0){fail(error);return;}
     if(result>0){h.io_bytes=operation==LN_FAT32_FLUSH?0u:bytes;h.io_error=error;}
 }
+static void read_window_bank(bool bank_b){
+#if defined(LINNET_TARGET_CLASSIC6G_N25)
+    /* Finish one window on the bank where the next window starts. Both
+     * copies still land in their own buffers before page validation. */
+    if(h.window_count>1u&&(h.window_first&4u))bank_b=!bank_b;
+#endif
+    start_io(LN_FAT32_READ,bank_b?LN_STORAGE_MUSIC1:LN_STORAGE_MUSIC0,(h.index+1)*4096,
+             bank_b?h.b:h.a,bank_b?LN_HISTORY_READ_B:LN_HISTORY_READ_A);
+}
 uint32_t ln_paged_history_deadline(uint32_t now,bool may_read,bool may_write){
     if(h.ticket)return now+200000u;
     uint32_t idle=now+200000u;
@@ -345,7 +354,7 @@ void ln_paged_history_step(bool may_read,bool may_write){
 #endif
         if(!ln_history_page_encode(&h.cache[h.slot],h.a)){fail(LN_HISTORY_ENCODE);return;}h.phase=PUBLISH;return;
     case PAGE_A:
-        if(!completed){start_io(LN_FAT32_READ,LN_STORAGE_MUSIC0,(h.index+1)*4096,h.a,LN_HISTORY_READ_A);return;}
+        if(!completed){read_window_bank(false);return;}
 #if LINNET_TARGET_NUMBER==25u && defined(LINNET_COVERFLOW_PACKED)
         if(h.bulk){
             uint8_t *memory=bulk_memory();
@@ -360,7 +369,7 @@ void ln_paged_history_step(bool may_read,bool may_write){
 #endif
         h.phase=PAGE_B;return;
     case PAGE_B:{
-        if(!completed){start_io(LN_FAT32_READ,LN_STORAGE_MUSIC1,(h.index+1)*4096,h.b,LN_HISTORY_READ_B);return;}
+        if(!completed){read_window_bank(true);return;}
 #if LINNET_TARGET_NUMBER==25u && defined(LINNET_COVERFLOW_PACKED)
         if(h.bulk){
             uint8_t *memory=bulk_memory();
