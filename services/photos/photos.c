@@ -323,8 +323,14 @@ static int tile_find(uint32_t index){
     for(uint32_t i=0;i<TILES;i++)if(p.tiles[i].valid&&p.tiles[i].index==index){p.tile_hints[bucket]=(uint8_t)i;return (int)i;}
     return -1;
 }
-static bool is_visible(uint32_t index){for(uint32_t i=0;i<p.visible_count;i++)if(p.visible[i]==index)return true;return false;}
-static uint32_t victim(void){uint32_t best=UINT32_MAX,age=UINT32_MAX;for(uint32_t i=0;i<TILES;i++){if(!p.tiles[i].valid)return i;if(!is_visible(p.tiles[i].index)&&p.tiles[i].age<age){best=i;age=p.tiles[i].age;}}return best;}
+static bool is_visible(uint32_t index){
+    /* Layout emits the viewport in row order. Tiles from previous photos
+     * lie outside this range, including when the viewport is cropped. */
+    if(!p.visible_count||index<p.visible[0]||index>p.visible[p.visible_count-1u])return false;
+    for(uint32_t i=0;i<p.visible_count;i++)if(p.visible[i]==index)return true;
+    return false;
+}
+static uint32_t victim(void){uint32_t best=UINT32_MAX,age=UINT32_MAX;for(uint32_t i=0;i<TILES;i++){if(!p.tiles[i].valid)return i;if(p.tiles[i].age<age&&!is_visible(p.tiles[i].index)){best=i;age=p.tiles[i].age;}}return best;}
 static void source_xy(int32_t rx,int32_t ry,int32_t*sx,int32_t*sy){
     const struct ln_pimg_level*l=&p.levels[p.level];
     switch(p.rotation&3u){case 0:*sx=rx;*sy=ry;break;case 1:*sx=ry;*sy=(int32_t)l->height-1-rx;break;
@@ -955,7 +961,8 @@ static void photo_step(void){
             for(uint32_t y=0;y<32u;y++)for(uint32_t x=y<used_y?used_x:0u;x<32u;x++)
                 if(photo_buffers.pixels.viewer_tiles[p.tile_slot][y*32u+x]){image_fail(21);return;}
         }
-        p.tiles[p.tile_slot]=(struct tile){index,++p.age,true};++p.ready_tiles;
+        p.tiles[p.tile_slot]=(struct tile){index,++p.age,true};
+        p.tile_hints[index&(TILES-1u)]=(uint8_t)p.tile_slot;++p.ready_tiles;
         if(++p.tile_group_cursor==p.tile_group_count)p.phase=IDLE;return;}
     if(p.phase==SOURCE){r=string_read(p.photo.source,p.photo.source_bytes,true);if(!r)return;if(r<0){fail(12);return;}copy(p.source,photo_scratch,p.photo.source_bytes+1u);p.jpeg_mode=true;p.frame_valid=false;p.redraw=p.rendering=false;
         for(uint32_t i=0;i<ROWS;i++)p.rows[i].thumb=false;for(uint32_t i=0;i<TILES;i++)p.tiles[i].valid=false;p.phase=JPEG_OPEN;return;}
@@ -976,7 +983,7 @@ static void photo_step(void){
         if(p.jpeg_mode)return;
         if(p.rendering||p.redraw){render_step();return;}
         if(p.frame_complete)return;
-        for(uint32_t i=0;i<p.visible_count;i++)if(tile_find(p.visible[i])<0){p.tile_slot=victim();if(p.tile_slot==UINT32_MAX){fail(19);return;}p.tile_index=p.visible[i];p.phase=TILE_RECORD;return;}
+        for(uint32_t i=0;i<p.visible_count;i++)if(tile_find(p.visible[i])<0){p.tile_index=p.visible[i];p.phase=TILE_RECORD;return;}
         p.frame_complete=true;p.ready_tiles=0;p.redraw=true;
         return;
     }
