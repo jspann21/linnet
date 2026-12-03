@@ -149,7 +149,7 @@ def main(arguments=None):
                 raise RuntimeError('The iPod read worker was not started by its window.')
             time.sleep(0.05)
         options = json.loads(request.read_text(encoding='utf-8'))
-        from tools.content import media_manager as media, media_status, publish
+        from tools.content import media_manager as media, media_status
         if options['action'] == 'devices':
             try:
                 value = media.discover(detailed=True)
@@ -192,10 +192,8 @@ def main(arguments=None):
             progress('Checking access to the Apple music library…')
             check_tracks_access(identity['root'])
             progress('Checking for interrupted media updates…')
-            pending = publish.pending_publications(identity)
-            value = (dict(publication_recovery_pending=True, identity=media.refresh(identity), groups=pending)
-                     if pending else media_status.inspect(identity, options['photo_dimension'], options['verification'],
-                                                          progress=progress))
+            value = media_status.inspect(identity, options['photo_dimension'], options['verification'],
+                                         progress=progress, check_publications=True)
             progress('Returning collection scan results…')
         else:
             raise ValueError('Unknown device read operation')

@@ -289,7 +289,7 @@ def _library_snapshot(identity, *, progress=None):
     return state, skipped, records, inventory, rows, retail_tracks
 
 
-def inspect(identity, photo_dimension=640, verification="metadata", *, progress=None):
+def inspect(identity, photo_dimension=640, verification="metadata", *, progress=None, check_publications=False):
     from tools.studio import installer
     media._volume_guard(identity)
     root = Path(identity['root'])
@@ -298,6 +298,13 @@ def inspect(identity, photo_dimension=640, verification="metadata", *, progress=
     # before reporting readiness or returning anything to the caller.
     with ThreadPoolExecutor(max_workers=2) as pool:
         refresh_future = pool.submit(media.refresh, identity)
+        if check_publications:
+            from .publish import _publication_markers
+            # Each marker read guards the volume. Accept the result only once
+            # the parallel refresh has also confirmed the full disk identity.
+            pending = _publication_markers(identity)
+            if pending:
+                return dict(publication_recovery_pending=True, identity=refresh_future.result(), groups=pending)
         snapshot_future = pool.submit(_library_snapshot, identity, progress=progress)
         refreshed = refresh_future.result()
         boot_future = pool.submit(installer.assess, refreshed, _validated_identity=True)

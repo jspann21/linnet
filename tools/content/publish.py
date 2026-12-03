@@ -650,6 +650,10 @@ def pending_publications(identity: dict) -> list[str]:
     """Read only the fixed transaction marker names for a verified device."""
     _same_target(identity, inspect_target(identity['disk_number'], identity['disk_serial'],
                                           identity['volume_serial'], identity['drive']))
+    return _publication_markers(identity)
+
+
+def _publication_markers(identity: dict) -> list[str]:
     root = Path(identity['root'])
     pending = []
     for name in _GROUP_PATHS:
