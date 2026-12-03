@@ -13,12 +13,14 @@ extern void ln_memory_copy(void *,const void *,uint32_t);
 #define TITLE_TRACKS 20000u
 #define TITLE_BYTES (704u*1024u)
 #define TITLE_PENDING 0x80000000u
+#define TITLE_CHECKED 0x40000000u
 static struct {
     uint32_t offsets[TITLE_TRACKS];
     uint16_t heap[TITLE_TRACKS];
     char text[TITLE_BYTES];
 } titles __attribute__((section(".music_titles"),aligned(32)));
 static uint32_t title_count,title_used,title_length,title_source;
+static const char *title_pool=titles.text;
 static bool title_reading;
 static bool group_names_enabled;
 #if defined(LINNET_MUSIC_METADATA_BYTES)
@@ -119,6 +121,12 @@ void ln_music_library_verification_diagnostics(uint32_t words[8]){
 #endif
 static uint32_t next_generation(void);
 #if LINNET_MUSIC_BROWSE_INDEX
+#if defined(LINNET_TARGET_VIDEO5G_M25) || defined(LINNET_TARGET_CLASSIC6G_N25)
+#define BROWSE_READ_BYTES 16384u
+static int poll_library_io(struct ln_fat32_file *file,uint32_t *transferred);
+#else
+#define BROWSE_READ_BYTES 4096u
+#endif
 /* Verification's title heap is no longer needed once the PODB is verified. */
 static uint8_t *browse_buffer;
 static uint8_t *browse_data(void){return browse_buffer;}
@@ -258,14 +266,21 @@ static bool browse_load(void){
         if(browse_id_scan==library.db.tracks){browse_ids_valid=true;browse_phase=3;return true;}
         return false;
     }
+    uint32_t expected=browse_size-browse_at;
+    if(expected>BROWSE_READ_BYTES)expected=BROWSE_READ_BYTES;
+    if(expected>LN_STORAGE_MEDIA_MAX_READ)expected=LN_STORAGE_MEDIA_MAX_READ;
     if(!library.io_active){
-        uint32_t bytes=browse_size-browse_at;if(bytes>4096u)bytes=4096u;
         int result=browse_phase==0?ln_storage_media_open("/.LINNET/BROWSE.BIN",library.generation):
-            ln_storage_media_read(&browse_file,browse_at,browse_data()+browse_at,bytes,library.generation);
+            ln_storage_media_read(&browse_file,browse_at,browse_data()+browse_at,expected,library.generation);
         if(result<0){browse_phase=3;return true;}if(!result)return false;
         library.io_active=true;return false;
     }
-    uint32_t bytes=0;int result=ln_storage_media_poll(library.generation,&browse_file,&bytes);
+    uint32_t bytes=0;
+#if BROWSE_READ_BYTES>4096u
+    int result=poll_library_io(&browse_file,&bytes);
+#else
+    int result=ln_storage_media_poll(library.generation,&browse_file,&bytes);
+#endif
     if(!result)return false;
     library.io_active=false;library.generation=next_generation();
     if(result<0){browse_phase=3;return true;}
@@ -283,7 +298,6 @@ static bool browse_load(void){
         browse_id_crc=UINT32_MAX;
         browse_phase=1;return false;
     }
-    uint32_t expected=browse_size-browse_at;if(expected>4096u)expected=4096u;
     if(bytes!=expected){browse_phase=3;return true;}
     uint32_t start=browse_at,end=start+bytes;
     if(end>64u&&start<browse_base_size){
@@ -367,6 +381,9 @@ static void fail(int error)
 }
 static bool ready(void){return library.status==LN_LIBRARY_READY;}
 static void title_push(uint32_t track,uint32_t offset){
+#if defined(LINNET_MUSIC_METADATA_BYTES)
+    if(title_pool!=titles.text){titles.offsets[track]=offset;return;}
+#endif
     titles.offsets[track]=offset|TITLE_PENDING;
     uint32_t at=title_count++;
     while(at){uint32_t parent=(at-1u)/2u;if(titles.offsets[titles.heap[parent]]<=titles.offsets[track])break;
@@ -386,6 +403,12 @@ static uint32_t title_pop(void){
 static void title_capture(uint32_t offset,const uint8_t *data,uint32_t bytes){
     struct ln_music_db *d=&library.db;
     if(d->phase!=1)return;
+#if defined(LINNET_MUSIC_METADATA_BYTES)
+    /* Keep offsets into the permanent metadata copy when it includes the
+     * whole string pool. Those labels need no heap sorting or second copy. */
+    if(offset==128u&&d->pool_offset>=metadata_offset&&metadata_offset+metadata_bytes==d->size)
+        title_pool=(const char *)metadata+(d->pool_offset-metadata_offset);
+#endif
     uint32_t limit=d->tracks<TITLE_TRACKS?d->tracks:TITLE_TRACKS;
     uint32_t first=offset>d->track_offset?(offset-d->track_offset)/LN_MUSIC_TRACK_BYTES:0;
     for(uint32_t i=first;i<limit;i++){
@@ -403,6 +426,7 @@ static void title_capture(uint32_t offset,const uint8_t *data,uint32_t bytes){
         if(field>=offset+bytes)break;
         if(field>=offset&&field+4u<=offset+bytes){uint32_t value=ln_read_le32(data+field-offset);if(value<d->pool_bytes)title_push(limit+i,value);}
     }
+    if(title_pool!=titles.text)return;
 #endif
     if(offset+bytes<=d->pool_offset)return;
 #if defined(LINNET_MUSIC_METADATA_BYTES)
@@ -455,9 +479,29 @@ static void title_capture(uint32_t offset,const uint8_t *data,uint32_t bytes){
         title_reading=false;
     }
 }
+static const char *cached_label(uint32_t index){
+    uint32_t offset=titles.offsets[index];
+    if(offset&TITLE_PENDING)return 0;
+#if defined(LINNET_MUSIC_METADATA_BYTES)
+    if(title_pool!=titles.text&&!(offset&TITLE_CHECKED)){
+        /* The hash covers the pool. Check boundaries, length and UTF-8
+         * once per displayed label before exposing its string to callers. */
+        const char *label=title_pool+offset;
+        uint32_t available=library.db.pool_bytes-offset,length=0;
+        while(length<available&&length<256u&&label[length])++length;
+        if((offset&&label[-1])||length==available||length==256u||
+           !ln_music_db_utf8((const uint8_t *)label,length)){
+            titles.offsets[index]=TITLE_PENDING;return 0;
+        }
+        titles.offsets[index]=offset|TITLE_CHECKED;
+    }
+    offset&=~TITLE_CHECKED;
+#endif
+    return title_pool+offset;
+}
 const char *ln_music_library_title(uint32_t index){
-    if(!ready()||index>=library.db.tracks||index>=TITLE_TRACKS||titles.offsets[index]&TITLE_PENDING)return 0;
-    return titles.text+titles.offsets[index];
+    if(!ready()||index>=library.db.tracks||index>=TITLE_TRACKS)return 0;
+    return cached_label(index);
 }
 static const uint8_t *resident_metadata(uint32_t offset,uint32_t bytes){
 #if defined(LINNET_MUSIC_METADATA_BYTES)
@@ -487,8 +531,8 @@ bool ln_music_library_cached_group(uint32_t index,struct ln_music_group *out,con
        (g.kind==2u?(g.parent>=library.db.groups||g.parent==index):g.parent!=UINT32_MAX))return false;
     if(name){
         uint32_t base=library.db.tracks<TITLE_TRACKS?library.db.tracks:TITLE_TRACKS;
-        if(index>=TITLE_TRACKS-base||titles.offsets[base+index]&TITLE_PENDING)return false;
-        *name=titles.text+titles.offsets[base+index];
+        if(index>=TITLE_TRACKS-base)return false;
+        *name=cached_label(base+index);if(!*name)return false;
     }
     *out=g;return true;
 }
@@ -593,6 +637,7 @@ static void start(void)
 #endif
     uint32_t revision=library.revision+1u;
     title_count=title_used=title_length=0;title_reading=false;
+    title_pool=titles.text;
     group_names_enabled=false;
 #if defined(LINNET_MUSIC_METADATA_BYTES)
     group_names_decided=false;
@@ -628,6 +673,17 @@ static void capture_database_chunk(uint32_t offset,const uint8_t *buffer,uint32_
 #endif
     title_capture((uint32_t)offset,buffer,bytes);
 }
+/* Advance ready FAT transitions together, yielding when the device has to wait. */
+static int poll_library_io(struct ln_fat32_file *file,uint32_t *transferred)
+{
+    for(uint32_t step=0;step<4u;++step){
+        int result=ln_storage_media_poll_deferred(library.generation,file,transferred);
+        if(result)return result;
+        uint32_t now=ln_time_us(),deadline;
+        if(ln_storage_idle_wait(now,&deadline)&&(int32_t)(deadline-now)>0)break;
+    }
+    return 0;
+}
 static int read_database_io(uint64_t offset,uint8_t *buffer,uint32_t bytes,bool harvest)
 {
     if(offset>library.file.size||!bytes||bytes>(harvest?4096u:16384u)||bytes>library.file.size-offset)return LN_DB_ARGUMENT;
@@ -637,16 +693,7 @@ static int read_database_io(uint64_t offset,uint8_t *buffer,uint32_t bytes,bool 
         if(library.io_harvest!=harvest)return LN_DB_ARGUMENT;
 #endif
         uint32_t transferred=0;
-        int result=0;
-        /* A metadata request is at most 16 KiB. Group ready FAT/cache transitions
-         * without recursive runtime work between each sector; yield as soon
-         * as hardware really waits. Cancellation retains its ordinary drain. */
-        for(uint32_t step=0;step<4u;++step){
-            result=ln_storage_media_poll_deferred(library.generation,0,&transferred);
-            if(result)break;
-            uint32_t now=ln_time_us(),deadline;
-            if(ln_storage_idle_wait(now,&deadline)&&(int32_t)(deadline-now)>0)break;
-        }
+        int result=poll_library_io(0,&transferred);
         if(!result)return 0;
         library.io_active=false;library.io_buffer=0;
         library.generation=next_generation();

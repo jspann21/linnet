@@ -320,10 +320,11 @@ static uint8_t *row_checked(uint32_t index){
     return index<count&&*catalog_tag(index)==index+1u?catalog_record(index):0;
 }
 static uint8_t *row(uint32_t index){
-    if(catalog_extra&&!identity())return 0;
+    if(ln_music_library_status()!=LN_LIBRARY_READY||(catalog_extra&&!identity()))return 0;
     return row_checked(index);
 }
 static void catalog_extend(void){
+    if(count<=CATALOG_SLOTS)return;
     uint32_t bytes=0;uint8_t *memory=ln_music_library_catalog_memory(&bytes);
     uint32_t extra=bytes/(CATALOG_RECORD+sizeof(uint32_t));extra=extra/PAGE*PAGE;
     if(!memory||!extra)return;
@@ -738,7 +739,8 @@ const uint16_t *ln_coverflow_playback_preview(const char *path,uint32_t crc){
         if(pixels)return pixels;slot=decode_art(id);}
     /* Songs, queue changes and resume can request any retained album. Only
      * published catalog rows may bind its exact playback path and checksum. */
-    for(uint32_t i=0;slot<0&&i<catalog_capacity;i++){
+    uint32_t slots=count<catalog_capacity?count:catalog_capacity;
+    for(uint32_t i=0;slot<0&&i<slots;i++){
         uint32_t tag=*catalog_tag(i);if(!tag||tag>count)continue;
         r=row_checked(tag-1u);if(!r)continue;
         if(ln_read_le32(r+240)==hash&&ln_read_le32(r+244)==crc){
@@ -1058,12 +1060,8 @@ void ln_coverflow_step(bool allow_read){
             }
             if(decoded){io_due=now+1000u;return;}
         }
-        if(phase==READY
-#if LINNET_TARGET_NUMBER==25u
-           /* A complete resident catalog cannot evict its validated pages. */
-           &&(count>catalog_capacity||catalog_loaded<count)
-#endif
-        ){
+        /* A complete resident catalog cannot evict its validated pages. */
+        if(phase==READY&&(count>catalog_capacity||catalog_loaded<count)){
             uint32_t base=count<=catalog_capacity?0u:(selected>128u?((selected-128u)/PAGE)*PAGE:0u);
             uint32_t end=count<=catalog_capacity?count:selected+128u;if(end>count)end=count;
             if(warm<base||warm>=end)warm=base;
