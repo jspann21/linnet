@@ -910,6 +910,12 @@ static void photo_step(void){
         p.tile_group_bytes=first_length;
         struct ln_player_status player;ln_player_snapshot(&player);
         uint32_t batch=(player.phase==LN_PLAYER_IDLE||player.phase==LN_PLAYER_ERROR||player.phase==LN_PLAYER_PAUSE)?sizeof photo_scratch/2048u:4u;
+        uint32_t byte_limit=batch*2048u;
+#if defined(LINNET_TARGET_PHOTO4G_P98)
+        /* Compressed tiles often fit a screen inside the playback read budget.
+         * Keep the same bounded planning loop and commit one tile per step. */
+        batch=sizeof photo_scratch/2048u;
+#endif
         while(p.tile_group_count<batch){
             uint32_t index=p.tile_index+p.tile_group_count;
             if(index>=p.header.tiles||index-l->first>=l->count||
@@ -918,7 +924,7 @@ static void photo_step(void){
             uint32_t at,length,crc;
             if(!ln_pimg_tile(&p.header,p.tile_records+(index-p.tile_records_first)*12u,index,&at,&length,&crc)||
                at!=p.tile_group_at+p.tile_group_bytes){image_fail(10);return;}
-            if(length>batch*2048u-p.tile_group_bytes)break;
+            if(length>byte_limit-p.tile_group_bytes)break;
             p.tile_group_bytes+=length;
             ++p.tile_group_count;
         }
