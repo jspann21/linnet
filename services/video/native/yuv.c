@@ -47,11 +47,15 @@ static void convert(const uint8_t *data,uint32_t stride,uint32_t chroma_offset,b
     uint32_t chroma_stride=nv12?stride:stride/2u,chroma_step=nv12?2u:1u;
     uint32_t began=ln_time_us();
 #ifdef LINNET_ARM926_YUV
-    if(width==outw*2u&&height==outh*2u&&!(outw&1u)){
+    bool adjacent=width==outw&&!((xmap[0]|outw)&1u)&&!((uintptr_t)pixels&3u);
+    if(adjacent||(width==outw*2u&&height==outh*2u&&!(outw&1u))){
         extern void ln_arm926_yuv_half_row(const uint8_t *,const uint8_t *,const uint8_t *,uint16_t *,uint32_t,const uint8_t *);
         extern void ln_arm926_nv12_half_row(const uint8_t *,const uint8_t *,const uint8_t *,uint16_t *,uint32_t,const uint8_t *);
+        extern void ln_arm926_yuv_native_row(const uint8_t *,const uint8_t *,const uint8_t *,uint16_t *,uint32_t,const uint8_t *);
+        extern void ln_arm926_nv12_native_row(const uint8_t *,const uint8_t *,const uint8_t *,uint16_t *,uint32_t,const uint8_t *);
         void (*row)(const uint8_t *,const uint8_t *,const uint8_t *,uint16_t *,uint32_t,const uint8_t *)=
             nv12?ln_arm926_nv12_half_row:ln_arm926_yuv_half_row;
+        if(adjacent)row=nv12?ln_arm926_nv12_native_row:ln_arm926_yuv_native_row;
         for(uint32_t y=0;y<outh;y++){
             uint32_t sy=ymap[y],sx=xmap[0],ci=(sy/2u)*chroma_stride+(sx/2u)*chroma_step;
             row(data+sy*stride+sx,u+ci,v+ci,pixels+y*outw,outw,clip+288);
