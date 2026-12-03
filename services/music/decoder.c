@@ -26,7 +26,7 @@ void ln_decoder_init(struct ln_decoder *d,union ln_decoder_workspace *workspace,
      * for detection. close must precede reuse of a previously opened decoder. */
     d->data=workspace;d->read=read;d->context=context;d->size=size;d->kind=0;d->rate=0;d->total_frames=0;d->opened=false;
 }
-int ln_decoder_decode(struct ln_decoder *d,int16_t *out,uint32_t capacity,uint32_t *frames)
+int ln_decoder_decode(struct ln_decoder *d,int16_t *out,uint32_t capacity,uint32_t *frames,uint64_t catalog_frames)
 {
     *frames=0;
     if(!d->kind){
@@ -52,7 +52,7 @@ int ln_decoder_decode(struct ln_decoder *d,int16_t *out,uint32_t capacity,uint32
         if(!d->opened&&r==1)d->opened=true;
         d->rate=d->data->pcm.sample_rate;d->total_frames=d->data->pcm.total_frames;break;
     case LN_DEC_MP3:
-        r=ln_mp3_decode(&d->data->mp3,out,capacity,frames);d->opened=d->data->mp3.rate!=0;
+        r=ln_mp3_decode_track(&d->data->mp3,out,capacity,frames,catalog_frames);d->opened=d->data->mp3.rate!=0;
         d->rate=d->data->mp3.rate;d->total_frames=d->data->mp3.gapless?d->data->mp3.total_frames:0;break;
     case LN_DEC_FLAC:
         r=d->opened?ln_flac_decode(&d->data->flac,out,capacity,frames):ln_flac_open_step(&d->data->flac);

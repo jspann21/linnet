@@ -373,3 +373,15 @@ int ln_mp3_decode(struct ln_mp3 *d,int16_t *output,uint32_t capacity,uint32_t *f
     d->synth_pending=true;
     return 0;
 }
+
+int ln_mp3_decode_track(struct ln_mp3 *d,int16_t *output,uint32_t capacity,uint32_t *frames,uint64_t catalog_frames)
+{
+    /* A damaged frame can leave the Xing count longer than the playable audio.
+     * At the final input buffer, use the catalog's decoded length only after
+     * libmad has recovered an error, at a boundary between synthesized frames. */
+    if(d && d->eof && d->recoveries && d->gapless && catalog_frames &&
+       d->decoded_frames<=catalog_frames && catalog_frames<d->total_frames &&
+       d->pcm_cursor==d->synth.pcm.length)
+        d->total_frames=catalog_frames;
+    return ln_mp3_decode(d,output,capacity,frames);
+}

@@ -39,6 +39,7 @@ void ln_mp3_init(struct ln_mp3 *,ln_mp3_read_fn,void *,uint64_t file_size);
  * No silence is inserted; total_frames is corrected before reporting EOF.
  * CRC-protected frames retain libmad verification. Only Layer III is exposed. */
 int ln_mp3_decode(struct ln_mp3 *,int16_t *stereo,uint32_t capacity,uint32_t *frames);
+int ln_mp3_decode_track(struct ln_mp3 *,int16_t *stereo,uint32_t capacity,uint32_t *frames,uint64_t catalog_frames);
 /* Exact PCM-frame seek by scanning frames with a bounded decode preroll.
  * Positions use the trimmed timeline when gapless metadata exists. Admission
  * fails while read ownership is pending or target exceeds a known total.

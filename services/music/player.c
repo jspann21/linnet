@@ -38,7 +38,7 @@ struct player_table_cache {uint32_t start,valid;};
 struct player_slot {
     struct ln_decoder decoder;struct ln_dsp dsp;struct ln_fat32_file media;
     char path[LN_FAT32_PATH_MAX+1];int16_t pcm[PLAYER_DECODE_FRAMES*2u];
-    uint64_t expected,initial,position_base,submitted;
+    uint64_t expected,catalog_frames,initial,position_base,submitted;
     uint32_t phase,generation,token,buffered,rate,config_rate;bool seek_initial;
 #if defined(LINNET_PLAYER_COMPRESSED_CACHE)
     struct player_cache_window cache[2];
@@ -405,10 +405,10 @@ static bool name_copy(char *out,const char *name){
     while(n<=LN_FAT32_PATH_MAX&&name[n])n++;if(!n||n>LN_FAT32_PATH_MAX)return false;
     for(uint32_t i=0;i<=n;i++)out[i]=name[i];return true;
 }
-static bool start_slot(struct player_slot *s,const char *name,uint64_t expected,uint64_t position,uint32_t token,
+static bool start_slot(struct player_slot *s,const char *name,uint64_t expected,uint64_t catalog_frames,uint64_t position,uint32_t token,
                        const struct ln_dsp *dsp,uint32_t config_rate){
     if(!name_copy(s->path,name))return false;
-    s->expected=expected;s->initial=position;s->position_base=0;s->submitted=0;s->token=token;
+    s->expected=expected;s->catalog_frames=catalog_frames;s->initial=position;s->position_base=0;s->submitted=0;s->token=token;
     s->generation=generation();s->buffered=0;s->rate=0;s->seek_initial=position!=0;
 #if defined(LINNET_PLAYER_COMPRESSED_CACHE)
     s->cache_enabled=s->cache_pending=s->cache_pause_canceling=s->cache_codec_checked=s->cache_demand_pending=s->cache_wait_latency=false;
@@ -440,7 +440,7 @@ static int slot_step(struct player_slot *s){
 #if !defined(LINNET_PROFILE_RELEASE)
     uint32_t started=ln_time_us();
 #endif
-    int r=ln_decoder_decode(&s->decoder,s->pcm,PLAYER_DECODE_FRAMES,&frames);
+    int r=ln_decoder_decode(&s->decoder,s->pcm,PLAYER_DECODE_FRAMES,&frames,s->catalog_frames);
 #if !defined(LINNET_PROFILE_RELEASE)
     uint32_t elapsed=ln_time_us()-started;timing_add(&timing.decode_calls,1);timing_add(&timing.decode_us,elapsed);
     if(elapsed>timing.decode_max_us)timing.decode_max_us=elapsed;
@@ -556,7 +556,7 @@ static void refresh(const struct ln_audio_status *audio){
 }
 bool ln_player_open(const char *name){return ln_player_open_at(name,0,0);}
 bool ln_player_open_at(const char *name,uint64_t bytes,uint64_t position){
-    return ln_player_open_configured(name,bytes,position,0,0);
+    return ln_player_open_configured(name,bytes,position,0,0,0);
 }
 static bool prepare_dsp(struct ln_dsp *dsp,const struct ln_dsp_config *config,uint32_t rate){
     ln_dsp_init(dsp);return !config||((!config->headroom_db_tenths||gain_sync)&&
@@ -594,7 +594,7 @@ bool ln_player_configure(const struct ln_dsp_config *config,uint32_t rate){
     s->dsp=candidate;s->config_rate=rate;return true;
 }
 bool ln_player_open_configured(const char *name,uint64_t bytes,uint64_t position,
-                               const struct ln_dsp_config *config,uint32_t config_rate){
+                               const struct ln_dsp_config *config,uint32_t config_rate,uint64_t catalog_frames){
 #if defined(LINNET_TARGET_VIDEO5G_M25) && defined(LINNET_IMAGE_OS)
     if(video_firmware_owned)return false;
 #endif
@@ -604,7 +604,7 @@ bool ln_player_open_configured(const char *name,uint64_t bytes,uint64_t position
 #endif
     struct ln_dsp dsp;if(!prepare_dsp(&dsp,config,config_rate))return false;
     file_configure=0;
-    if(!start_slot(&slots[0],name,bytes,position,0,&dsp,config?config_rate:0))return false;
+    if(!start_slot(&slots[0],name,bytes,catalog_frames,position,0,&dsp,config?config_rate:0))return false;
 #if !defined(LINNET_PROFILE_RELEASE)
     timing=(struct ln_player_timing){0};
 #endif
@@ -625,13 +625,13 @@ bool ln_player_open_file(const struct ln_fat32_file *file,bool (*configure)(uint
     return true;
 }
 bool ln_player_prepare_next_configured(const char *name,uint64_t bytes,uint32_t token,
-                                      const struct ln_dsp_config *config,uint32_t config_rate){
+                                      const struct ln_dsp_config *config,uint32_t config_rate,uint64_t catalog_frames){
     if((state.phase!=LN_PLAYER_PRIME&&state.phase!=LN_PLAYER_PLAY&&state.phase!=LN_PLAYER_PAUSE&&state.phase!=LN_PLAYER_DRAIN)||join_pending||event_pending||cancel_next||skip_requested)return false;
     if(have_next&&state.next_phase!=LN_PLAYER_NEXT_FAILED)return false;
     struct player_slot *s=&slots[audible^1u];if(io_owner==s)return false;
     struct ln_dsp dsp;if(!prepare_dsp(&dsp,config,config_rate))return false;
     char checked_name[LN_FAT32_PATH_MAX+1];if(!name_copy(checked_name,name))return false;
-    clear_slot(s);if(!start_slot(s,checked_name,bytes,0,token,&dsp,config?config_rate:0))return false;
+    clear_slot(s);if(!start_slot(s,checked_name,bytes,catalog_frames,0,token,&dsp,config?config_rate:0))return false;
     have_next=true;state.next_phase=LN_PLAYER_NEXT_OPENING;state.next_error=0;return true;
 }
 bool ln_player_cancel_next(void){

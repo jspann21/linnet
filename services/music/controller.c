@@ -1163,7 +1163,7 @@ static void music_step(void){
         struct ln_dsp_config dsp;
         if(!configure_sound(waiting.track.rate,profile_gain(&profile,&waiting.track),&dsp)){
             have_waiting=false;active=false;notice="Unsupported sample rate";ln_player_stop();++revision;
-        }else if(ln_player_open_configured(waiting.path,waiting.track.file_bytes,requested_position,&dsp,waiting.track.rate)){
+        }else if(ln_player_open_configured(waiting.path,waiting.track.file_bytes,requested_position,&dsp,waiting.track.rate,waiting.track.frames)){
             current=waiting;current_cursor=waiting_cursor;have_current=true;have_waiting=false;
             queue.last_track_id=current.track.id;
             ln_music_history_pin_current(true,current.track.id);
@@ -1214,7 +1214,7 @@ static void music_step(void){
                 (void)ln_music_history_prefetch(upcoming.track.id);
             }else if(!configure_sound(upcoming.track.rate,profile_gain(&profile,&upcoming.track),&dsp)){
                 next_ready=false;next_failed=true;
-            }else if(ln_player_prepare_next_configured(upcoming.path,upcoming.track.file_bytes,candidate,&dsp,upcoming.track.rate)){
+            }else if(ln_player_prepare_next_configured(upcoming.path,upcoming.track.file_bytes,candidate,&dsp,upcoming.track.rate,upcoming.track.frames)){
                 next_token=candidate;next_armed=true;
 #if !defined(LINNET_PROFILE_RELEASE)
                 budget_count(&budget_next_arms);

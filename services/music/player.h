@@ -26,7 +26,7 @@ bool ln_player_open_at(const char *path,uint64_t expected_bytes,uint64_t positio
  * A supplied config requires its actual design rate; a decoded rate mismatch
  * fails before submitting PCM. The caller may release config after this call. */
 bool ln_player_open_configured(const char *path,uint64_t expected_bytes,uint64_t position,
-                               const struct ln_dsp_config *config,uint32_t config_rate);
+                               const struct ln_dsp_config *config,uint32_t config_rate,uint64_t catalog_frames);
 /* Reprocess queued PCM in bounded steps without seeking or moving the playhead. */
 bool ln_player_configure(const struct ln_dsp_config *config,uint32_t rate);
 /* Boot-time output owner. False keeps lower-headroom PCM from being admitted
@@ -40,7 +40,7 @@ bool ln_player_pause(bool pause);
 bool ln_player_toggle_pause(void);
 bool ln_player_seek(uint64_t frame);
 bool ln_player_prepare_next_configured(const char *path,uint64_t expected_bytes,uint32_t token,
-                                      const struct ln_dsp_config *config,uint32_t config_rate);
+                                      const struct ln_dsp_config *config,uint32_t config_rate,uint64_t catalog_frames);
 /* Once PCM enters the ring cancellation returnsfalse; use stop/seek to flush.
  * Earlier cancellation drains storage ownership before freeing the decoder.
  * Consume a completed transition before cancel/seek; Stop remains an override. */

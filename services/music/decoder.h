@@ -23,7 +23,7 @@ struct ln_decoder {
     uint32_t kind,rate;bool opened;uint8_t signature[12];
 };
 void ln_decoder_init(struct ln_decoder *,union ln_decoder_workspace *,ln_pcm_read_fn,void *,uint64_t size);
-int ln_decoder_decode(struct ln_decoder *,int16_t *,uint32_t,uint32_t *frames);
+int ln_decoder_decode(struct ln_decoder *,int16_t *,uint32_t,uint32_t *frames,uint64_t catalog_frames);
 bool ln_decoder_seek(struct ln_decoder *,uint64_t frame);
 /* Caller has drained/canceled the external read before either operation. */
 void ln_decoder_read_drained(struct ln_decoder *);
