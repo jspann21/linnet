@@ -103,6 +103,7 @@ from .media_volume import (
     eject_device as eject_device,
     list_skipped_files as list_skipped_files,
     refresh,
+    reconnect_music_volume,
     restore_skipped_files as restore_skipped_files,
     skip_files,
 )
@@ -306,11 +307,17 @@ def _prepare_music(root, cache, identity, skipped, *, ffprobe, verification, for
     music_progress = _throttled_progress(checkpoint, progress,
         lambda event: f'{"Using saved metadata" if event.get("cached") else "Reading metadata"} '
                       f'{event["current"]+1}/{event["total"]}: {Path(event["file"]).name}')
-    preparation = compile_music(root, stage, ffprobe=ffprobe or shutil.which("ffprobe"), device_root=root,
-                  verification=verification, cache_path=cache / "music-metadata.sqlite3",
-                  cache_scope=identity.get('media_cache_volume_scope'),
-                  bypass_cache=force, progress=music_progress, include_roots=source_folders(root, "Music"),
-                  excluded=skipped, target=identity["target_id"], cancelled=cancelled)
+    for attempt in range(3):
+        try:
+            preparation = compile_music(root, stage, ffprobe=ffprobe or shutil.which("ffprobe"), device_root=root,
+                          verification=verification, cache_path=cache / "music-metadata.sqlite3",
+                          cache_scope=identity.get('media_cache_volume_scope'),
+                          bypass_cache=force, progress=music_progress, include_roots=source_folders(root, "Music"),
+                          excluded=skipped, target=identity["target_id"], cancelled=cancelled)
+            break
+        except (OSError, ValueError, RuntimeError):
+            if attempt == 2 or not reconnect_music_volume(identity, cancelled=cancelled, progress=progress):
+                raise
     report["steps"].append(dict(kind="Music", metadata=preparation.get("cache"), integrity=verification))
     checkpoint()
     progress("Publishing the music index and artwork…")

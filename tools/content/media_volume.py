@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import subprocess
+import time
 from .guard import guarded_path as _plain, inspect_target, require_same_target as _same_target
 from .host_state import (
     cache_directory as _cache_directory,
@@ -263,6 +264,53 @@ def refresh(identity):
     if current["target_id"] != identity.get("target_id"):
         raise RuntimeError("iPod target identity changed during media operation")
     return current
+
+
+def reconnect_music_volume(identity, *, cancelled, progress):
+    """Recover a lost native Disk Mode mount before retrying music preparation."""
+    from .guard import guard_volume
+    serial = identity.get("linnet_usb_serial")
+    if not serial or identity.get("native_target_id") != identity.get("target_id") or cancelled():
+        return False
+    try:
+        guard_volume(identity)
+    except OSError as error:
+        if (getattr(error, "winerror", None) or error.errno) not in (2, 3, 15, 21, 433, 1005, 1167):
+            return False
+    else:
+        return False
+
+    from tools.link.campaign import connect, wait_ready
+    from tools.link.identity import CAP_REBOOT_DISK
+    from tools.link.session import AmbiguousCommand
+    try:
+        ready = wait_ready(serial, library=True, timeout=45)
+    except TimeoutError:
+        return False
+    if ready["identity"]["target_id"] != identity["target_id"] or cancelled():
+        return False
+    session, _, current = connect(serial_number=serial)
+    try:
+        if (cancelled() or current["target_id"] != identity["target_id"] or
+                current["image_kind"] != "os" or not current["capabilities"] & CAP_REBOOT_DISK):
+            return False
+        progress("Reconnecting the iPod to resume reading its music…")
+        try:
+            session.reboot("disk")
+        except AmbiguousCommand:
+            pass  # Observe the volume. Replaying the reboot could interrupt the remount.
+    finally:
+        session.close()
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline and not cancelled():
+        try:
+            guard_volume(identity)
+        except OSError:
+            time.sleep(.25)
+            continue
+        _same_target(identity, inspect_target(**target_args(identity)))
+        return True
+    return False
 
 
 def skip_files(identity, items):
