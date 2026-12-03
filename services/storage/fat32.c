@@ -67,6 +67,24 @@ static void seek_map_position(struct ln_fat32*f,uint32_t target){
     if(within>=m->anchors[at].run)within=m->anchors[at].run-1u;
     f->cluster=m->anchors[at].cluster+within;f->logical_cluster=first+within;
 }
+#if defined(LINNET_TARGET_CLASSIC6G_N25) && defined(LINNET_IMAGE_OS)
+static uint32_t mapped_read_sectors(const struct ln_fat32 *f,uint32_t sectors,uint32_t available){
+    if(sectors<=available||f->seek_slot>=LN_FAT32_SEEK_MAPS)return available;
+    const struct ln_fat32_seek_map *map=&f->seek_maps[f->seek_slot];
+    uint32_t logical=f->logical_cluster+1u,physical=f->cluster+1u;
+    /* Only join clusters whose logical and physical positions were both
+     * recorded during a FAT walk on this mount. A gap ends this transfer. */
+    while(available<sectors){
+        uint32_t slot=logical>>map->shift,within=logical-(slot<<map->shift);
+        if(slot>=LN_FAT32_SEEK_ANCHORS||within>=map->anchors[slot].run||
+           map->anchors[slot].cluster+within!=physical)break;
+        uint32_t run=map->anchors[slot].run-within;
+        available+=run<<f->cluster_shift;
+        logical+=run;physical+=run;
+    }
+    return available;
+}
+#endif
 /* Sixteen fully associative, most-recently-used-first chain proofs. Keep the
  * existing cluster+size key within this exclusive mount; transfer validates
  * the file epoch first, and mount/mutations invalidate all proofs. */
@@ -664,14 +682,25 @@ set_chain_cached:
         if(!index&&bytes==512u&&f->config.sectors_io){
             uint32_t sectors=(f->length-f->transferred)/512u;
             uint32_t cluster_sectors=(512u*f->sectors_per_cluster-f->within)/512u;
-            if(sectors>cluster_sectors)sectors=cluster_sectors;
             uint32_t limit=f->operation==OP_READ?192u:8u;
             if(sectors>limit)sectors=limit;
+#if defined(LINNET_TARGET_CLASSIC6G_N25) && defined(LINNET_IMAGE_OS)
+            if(f->operation==OP_READ)cluster_sectors=mapped_read_sectors(f,sectors,cluster_sectors);
+#endif
+            if(sectors>cluster_sectors)sectors=cluster_sectors;
             if(sectors){
                 result=f->config.sectors_io(f->config.context,(enum ln_fat32_io)(f->operation-(OP_READ-LN_FAT32_READ)),f->io_lba,
                     f->buffer+f->transferred,sectors,f->generation);
                 if(result!=1){if(result)result=LN_FAT32_IO;break;}
-                bytes=sectors*512u;f->transferred+=bytes;f->within+=bytes;return 0;
+                bytes=sectors*512u;f->transferred+=bytes;f->within+=bytes;
+#if defined(LINNET_TARGET_CLASSIC6G_N25) && defined(LINNET_IMAGE_OS)
+                /* Keep the cursor in the last cluster transferred. At its end
+                 * the normal FAT path resolves the next (possibly fragmented) edge. */
+                uint32_t crossed=(f->within-1u)>>(9u+f->cluster_shift);
+                f->cluster+=crossed;f->logical_cluster+=crossed;
+                f->within-=crossed<<(9u+f->cluster_shift);
+#endif
+                return 0;
             }
         }
         if(f->operation==OP_READ||index||bytes<512){
