@@ -659,7 +659,13 @@ static int32_t decode_packed(uint32_t id){
             pixels[i]=palette[p&255u];pixels[i+1u]=palette[(p>>8)&255u];
             pixels[i+2u]=palette[(p>>16)&255u];pixels[i+3u]=palette[p>>24];}
     }
-    cache[victim].id=id+1u;cache[victim].age=++age;return (int32_t)victim;
+    cache[victim].id=id+1u;cache[victim].age=++age;
+#if LINNET_TARGET_NUMBER==25u
+    /* Now Playing may have evicted a decoded neighbor while the carousel
+     * was hidden. Recheck that neighborhood after publishing its preview. */
+    if(!visible&&io_due==NONE)io_due=ln_time_us();
+#endif
+    return (int32_t)victim;
 }
 #endif
 #if LINNET_TARGET_NUMBER==25u
@@ -950,6 +956,13 @@ void ln_coverflow_step(bool allow_read){
         if(phase!=CLOSED||count)invalidate();
         io_due=NONE;return;
     }
+#if defined(LINNET_COVERFLOW_PACKED) && LINNET_TARGET_NUMBER==25u
+    /* With the entire catalog and packed artwork resident, a settled hidden
+     * carousel has no polling work. Entry, navigation and cache replacements
+     * each schedule another pass. Check the library before trusting its rows. */
+    if(phase==READY&&packed_mode&&!visible&&io_due==NONE&&catalog_loaded==count&&
+       count<=catalog_capacity&&status==LN_LIBRARY_READY&&identity())return;
+#endif
     if(!allow_read||status!=LN_LIBRARY_READY){
         io_due=now+10000u;return;
     }
