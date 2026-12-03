@@ -34,7 +34,7 @@ def source_folders(root, kind):
     return [folder for folder in folders if folder.is_dir()]
 
 
-def file_records(folder, *, allowed=None, inodes=None, checkpoint=None, progress=None):
+def file_records(folder, *, allowed=None, inodes=None, inode_extensions=None, checkpoint=None, progress=None):
     if checkpoint:
         checkpoint()
     if not folder.exists():
@@ -60,7 +60,7 @@ def file_records(folder, *, allowed=None, inodes=None, checkpoint=None, progress
                 if stat.S_ISDIR(info.st_mode):
                     directories.append(path)
                 elif stat.S_ISREG(info.st_mode) and (allowed is None or path.suffix.lower() in allowed):
-                    if inodes is not None:
+                    if inodes is not None and (inode_extensions is None or path.suffix.lower() in inode_extensions):
                         # Windows directory stats omit file IDs. Fetch the
                         # complete stat once so metadata readers can reuse it.
                         if os.name == 'nt':
@@ -79,7 +79,8 @@ def file_records(folder, *, allowed=None, inodes=None, checkpoint=None, progress
     return sorted(found, key=lambda item: (str(item[0]).casefold(), str(item[0])))
 
 
-def collect_records_by_kind(root, kinds=KINDS, *, include_inodes=True, checkpoint=None, progress=None):
+def collect_records_by_kind(root, kinds=KINDS, *, include_inodes=True, inode_extensions=None,
+                            checkpoint=None, progress=None):
     if checkpoint:
         checkpoint()
     kinds = tuple(kinds)
@@ -96,7 +97,7 @@ def collect_records_by_kind(root, kinds=KINDS, *, include_inodes=True, checkpoin
         for folder in source_folders(root, kind):
             if folder not in folders:
                 folders[folder] = file_records(
-                    folder, inodes=result.inodes if folder in inode_folders else None,
+                    folder, inodes=result.inodes if folder in inode_folders else None, inode_extensions=inode_extensions,
                     checkpoint=checkpoint, progress=(lambda count: progress(
                         'Reading ' + kind.lower() + f' folders · {count:,} files found')) if progress else None)
             result[kind].extend(folders[folder])

@@ -14,7 +14,7 @@ from . import media_manager as manager
 from .host_state import cache_root, file_stamp, save_json
 from .inventory import collect_records_by_kind, skipped_paths, scan as scan_sources
 from .guard import guarded_path as _plain, guard_volume as _volume_guard, hash_file
-from .publish import _bounded, _exclusive, _write_verified, _finish_backups
+from .publish import _bounded, _exclusive, _write_verified, _finish_backups, _recheck_parents
 from .video_catalog import (CATALOG_MAX_BYTES, decode as _decode_catalog, encode as _encode_catalog,
                             read_file as _read_catalog_file)
 
@@ -461,6 +461,7 @@ def _music_metadata(root, *, music_records=None, music_inodes=None, target=None)
                 for (member,) in struct.iter_unpack('<I', memoryview(data)[start:start + length * 4]):
                     owners[member] = owner
         result, artwork_paths = {}, {}
+        artwork_parents = {} if fields[12] > 4 else None
         for index in range(count):
             title, artist, album, location, genre = map(string, struct.unpack_from('<5I', data, offset + index * width + 52))
             path = source_path(location)
@@ -468,7 +469,7 @@ def _music_metadata(root, *, music_records=None, music_inodes=None, target=None)
             if art < fields[12] and art not in artwork_paths:
                 location = string(struct.unpack_from('<I', data, fields[13] + art * 32 + 8)[0])
                 candidate = root / location.lstrip('/')
-                _plain(candidate, root)
+                _plain(candidate, root, parents=artwork_parents)
                 artwork_paths[art] = str(candidate) if candidate.is_relative_to(root / '.LINNET' / 'ART') else ''
             artwork = artwork_paths.get(art, '')
             record_at = offset + index * width
@@ -482,6 +483,8 @@ def _music_metadata(root, *, music_records=None, music_inodes=None, target=None)
                 album_artist=owners.get(index, artist),
                 compatibility_issue=compatibility_issue(dict(codec=codec, channels=channels,
                                                               rate=rate, bits=bits), target))
+        if artwork_parents:
+            _recheck_parents(artwork_parents, root)
         return result
     except (OSError, ValueError, UnicodeError, struct.error):
         return {}

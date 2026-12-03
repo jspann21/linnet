@@ -256,15 +256,16 @@ def _library_snapshot(identity, *, progress=None):
     state = _preparation_state(identity)
     skipped = {kind: skipped_paths(state, kind) for kind in media.KINDS}
     # Inventory and visible rows share one traversal, including excluded files.
-    # File IDs are needed only when resolving either music metadata database.
-    # Without those databases, avoid a separate Windows query for every track.
+    # Audio fingerprints and tag cache keys both need the full file identity.
+    # Metadata databases may also refer to other files in the same folders.
     try:
-        music_inodes = ((root / 'iPod_Control/iTunes/iTunesDB').is_file() or
+        has_database = ((root / 'iPod_Control/iTunes/iTunesDB').is_file() or
                         (root / '.LINNET/LIBRARY.PDB').is_file())
     except (OSError, ValueError):
         # Let the existing metadata readers handle inaccessible databases.
-        music_inodes = True
-    records = records_by_kind(root, include_inodes=music_inodes, progress=progress)
+        has_database = True
+    records = records_by_kind(root, inode_extensions=None if has_database else media.extensions('Music'),
+                              progress=progress)
     if progress:
         progress('Reading Apple music library…')
     retail_tracks = available_tracks(root, known_records=records['Music'], known_inodes=records.inodes)

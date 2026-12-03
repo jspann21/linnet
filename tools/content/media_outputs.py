@@ -14,6 +14,7 @@ from .guard import (
 )
 from .host_state import file_stamp as _receipt_stamp
 from .media_options import Cancelled, _RECENT_OUTPUT_NS, format_size
+from .publish import _recheck_parents
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from pathlib import Path
 
@@ -35,6 +36,9 @@ def _outputs_match(root, outputs, *, verified=None, progress=None):
     if not isinstance(outputs, list) or not outputs:
         return False
     prepass = verified is not None and (len(outputs) >= 64 or progress is None)
+    # Artwork and seek indexes share directories. Validate each leaf in the
+    # stamp pass, then recheck shared directories before accepting any hits.
+    parents = {} if prepass and len(outputs) >= 64 else None
     pending = []
     cached_count = 0
     last_cached = None
@@ -56,7 +60,7 @@ def _outputs_match(root, outputs, *, verified=None, progress=None):
             return False
         path = root / relative
         try:
-            info = _plain(path, root)
+            info = _plain(path, root, parents=parents)
             if info is None or not stat.S_ISREG(info.st_mode):
                 return False
             stamp = (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
@@ -88,6 +92,11 @@ def _outputs_match(root, outputs, *, verified=None, progress=None):
                 return False
             if verified is not None and not recent:
                 verified[key] = stamp
+        except (OSError, ValueError):
+            return False
+    if parents:
+        try:
+            _recheck_parents(parents, root)
         except (OSError, ValueError):
             return False
     if progress and cached_count:
