@@ -1128,10 +1128,18 @@ void ln_coverflow_step(bool allow_read){
     else if(phase==PACKED_HEADER)result=ln_storage_media_read(&file,packed_at,packed_header,512u,generation);
     else if(phase==PACKED_DATA){
         uint32_t available;uint8_t *destination=packed_location(packed_offset,&available);
-        length=packed_bytes-512u-packed_offset;if(length>ART_PAGE*ART_RECORD)length=ART_PAGE*ART_RECORD;
+        uint32_t offset=packed_at+512u+packed_offset;
+        uint32_t limit=ART_PAGE*ART_RECORD;
+#if LINNET_TARGET_NUMBER==25u
+        /* Keep the first preview read. Subsequent reads end on a 32 KiB
+         * boundary so adjacent requests do not split common FAT clusters. */
+        if(packed_offset)limit=96u*1024u-(offset&32767u);
+#endif
+        if(limit>LN_STORAGE_MEDIA_MAX_READ)limit=LN_STORAGE_MEDIA_MAX_READ;
+        length=packed_bytes-512u-packed_offset;if(length>limit)length=limit;
         if(length>available)length=available;
         if(!destination||!length){fail();return;}
-        result=ln_storage_media_read(&file,packed_at+512u+packed_offset,destination,length,generation);
+        result=ln_storage_media_read(&file,offset,destination,length,generation);
     }
 #endif
     else result=ln_storage_media_read(&file,1024+count*CATALOG_RECORD+loading*TILE_RECORD,art_record(loading),length,generation);
