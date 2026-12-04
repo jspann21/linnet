@@ -44,7 +44,7 @@ bool ln_input_irq(void);
 /* Optional deadline for target-selected runtime power policies. */
 uint32_t ln_input_deadline(uint32_t now);
 #endif
-#if !defined(LINNET_PROFILE_RELEASE)
+#if !defined(LINNET_PROFILE_RELEASE) || defined(LINNET_N58_BRINGUP)
 void ln_input_diagnostics(uint32_t output[16]);
 #endif
 #endif

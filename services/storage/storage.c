@@ -20,6 +20,15 @@
 #include "services/music/coverflow.h"
 #endif
 #include "linnet_build.h"
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+#include "hal/s5l8720/disk_mode.h"
+#include "hal/s5l8720/recovery.h"
+#include "hal/api/display.h"
+#include "linnet_target.h"
+#define REQUIRED_STORAGE_FILES 262259u /* OS0/1, STATE0/1, SCRATCH, immutable R; Boot lives in Root4. */
+#else
+#define REQUIRED_STORAGE_FILES 127u
+#endif
 #if defined(LINNET_AUDIO) && defined(LINNET_TARGET_VIDEO5G_M25)
 #include "services/music/library.h"
 #endif
@@ -32,7 +41,11 @@
 #endif
 
 static struct ln_fat32 volume;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+#define STORAGE_FILE_COUNT 19u
+#else
 #define STORAGE_FILE_COUNT 18u
+#endif
 static struct ln_fat32_file files[STORAGE_FILE_COUNT],proof_files[STORAGE_FILE_COUNT];
 static const char *const paths[STORAGE_FILE_COUNT]={"/.LINNET/OS0.LOS","/.LINNET/OS1.LOS",
     "/.LINNET/BOOT0.BIN","/.LINNET/BOOT1.BIN","/.LINNET/STATE0.BIN",
@@ -41,10 +54,19 @@ static const char *const paths[STORAGE_FILE_COUNT]={"/.LINNET/OS0.LOS","/.LINNET
     "/.LINNET/UPDATE0.BIN","/.LINNET/UPDATE1.BIN",
     "/.LINNET/THEME0.BIN","/.LINNET/THEME1.BIN", "/.LINNET/LISTS0.BIN", "/.LINNET/LISTS1.BIN",
     "/.LINNET/GMSAVE0.BIN","/.LINNET/GMSAVE1.BIN"
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ,"/.LINNET/RECOVERY.LOS"
+#endif
 };
 static uint8_t mbr[512] __attribute__((aligned(32)));
 static uint32_t phase,error,found,opening,epoch=1,request,request_generation,request_sectors;
 static bool pending,locked,media_realtime,media_realtime_wake_requested;
+#ifdef LINNET_N58_INITIAL_COMMISSION_CANDIDATE
+static const void *initial_commission_owner;
+static uint32_t initial_commission_mapper_epoch,initial_commission_mount_epoch;
+extern uint32_t ln_n58_volume_source_epoch(void);
+extern bool ln_n58_nand_dma_idle(void);
+#endif
 static uint32_t partition_scale;
 static uint32_t media_owner;
 #define MEDIA_WAKE_GENERATION 0x76000001u
@@ -59,20 +81,35 @@ static bool background_running;
  * scoped scheduling hint, not a storage-owner or cancellation state. Boot
  * shares the polling code but has no runtime scheduler to read this hint. */
 static uint32_t deferred_runtime_poll_depth __attribute__((unused));
-static struct ln_state_store boot_store,settings_store,theme_store;
-#if !defined(LINNET_PROFILE_RELEASE)
+static struct ln_state_store settings_store,theme_store;
+#ifndef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+static struct ln_state_store boot_store;
+#endif
+#if !defined(LINNET_PROFILE_RELEASE) && !defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE)
 static struct ln_state_store history_store;
 static bool history_opened;
 #endif
 static bool theme_available,theme_opened;
 static uint32_t history_summary=UINT32_MAX;
+#ifndef LINNET_N58_NATIVE_STORAGE_CANDIDATE
 static struct ln_update updater;
-static bool stores_ready,boot_checked,health_checked;
+#endif
+static bool stores_ready,settings_opened,boot_checked,health_checked;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+static bool native_health_lock,native_update_lock,native_relocation_lock;
+#endif
+static void settings_invalidate(void){
+    /* A remount must not reuse old cached bytes, or clear publication
+     * uncertainty and silently retry it within the same execution. */
+    if(!settings_opened||!settings_store.poisoned){settings_opened=false;settings_store.ready=0;}
+}
 #if defined(LINNET_IMAGE_BOOT) && (LINNET_BOOT_APPLE_FALLBACK || LINNET_BOOT_SELECTOR_ROCKBOX)
 static uint32_t boot_choice;
 #endif
 #if defined(LINNET_IMAGE_OS)
+#ifndef LINNET_N58_NATIVE_STORAGE_CANDIDATE
 static uint32_t health_open_attempts,health_retry_at;
+#endif
 #endif
 static uint32_t progress_clock,progress_stalls;
 #if defined(LINNET_IMAGE_OS)
@@ -265,16 +302,29 @@ void ln_storage_progress(void *context){
 #endif
         background_running=false;}}
 #endif
-#if !defined(LINNET_PROFILE_RELEASE)
+#if !defined(LINNET_PROFILE_RELEASE) && !defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE)
     ln_recovery_feed();
     /* Progress DMA without admitting a second Link command recursively. */
     (void)ln_usb_poll();
-    timing_leave(1u,timing_depth,now);
 #else
     ln_core_watchdog_feed();
 #endif
+#if !defined(LINNET_PROFILE_RELEASE)
+    timing_leave(1u,timing_depth,now);
+#endif
 }
-void ln_storage_init(void){phase=1;partition_scale=1;error=found=opening=0;pending=locked=media_realtime=media_realtime_wake_requested=music_boundary=music_wake_requested=false;media_wake_ticket=0;media_read_ahead=LN_BLOCK_READ_AHEAD_DEFAULT;
+void ln_storage_init(void){
+#ifdef LINNET_N58_INITIAL_COMMISSION_CANDIDATE
+    if(initial_commission_owner)return;
+#endif
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    if(native_health_lock||native_update_lock||native_relocation_lock)return; /* Retain the exclusive native owner. */
+#endif
+    phase=1;partition_scale=1;error=found=opening=0;pending=locked=media_realtime=media_realtime_wake_requested=music_boundary=music_wake_requested=false;media_wake_ticket=0;media_read_ahead=LN_BLOCK_READ_AHEAD_DEFAULT;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    partition_scale=0; /* Try a direct FAT volume before an independently proved MBR. */
+#endif
+    settings_invalidate();stores_ready=false;
     media_wake_status=LN_ATA_OK;
 #if !defined(LINNET_PROFILE_RELEASE)
     uint32_t timing_flags=(poll_timing.depth[0]||poll_timing.depth[1])?1u<<29:0u;
@@ -304,8 +354,21 @@ static void storage_step(bool defer_runtime){
         if(!info.ready){error=1;phase=9;return;}
         LN_STORAGE_STAMP(BLOCK);
         struct ln_fat32_config config={.io=sector_io,.sectors_io=sectors_io,
-            .context=0,.disk_sectors=info.sectors,.writable=true};
-        ln_fat32_init(&volume,&config);phase=2;
+            .context=0,.disk_sectors=info.sectors,
+#if defined(LINNET_SOC_S5L8720) && !defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE)
+            /* The native mapper and media-window adapter are read-only.
+             * Successful mounting must not admit durable state publication. */
+            .writable=false};
+#else
+            .writable=true};
+#endif
+        uint32_t previous_epoch=volume.epoch;
+        ln_fat32_init(&volume,&config);volume.epoch=previous_epoch;phase=2;
+    }
+    if(phase==2&&!partition_scale){
+        if(!ln_block_set_window(0,volume.config.disk_sectors)||
+           !ln_fat32_mount(&volume,0,volume.config.disk_sectors,next_generation())){error=4;phase=9;return;}
+        phase=3;
     }
     if(phase==2){int result=partition_scale==1?sector_io(0,LN_FAT32_READ,0,mbr,epoch):1;if(!result)return;
         if(result<0||mbr[510]!=0x55||mbr[511]!=0xaa){error=2;phase=9;return;}
@@ -331,11 +394,11 @@ static void storage_step(bool defer_runtime){
         /* Some retail disks express MBR extents in 1/2/4 KiB units. Only a
          * rejected BPB advances the candidate; I/O and FAT corruption remain
          * terminal. Each candidate is bounded by the physical disk capacity. */
-        if(result==LN_FAT32_FORMAT&&partition_scale<8){partition_scale*=2;phase=2;return;}
+        if(result==LN_FAT32_FORMAT&&partition_scale<8){partition_scale=partition_scale?partition_scale*2:1;phase=2;return;}
         if(result<0){error=(uint32_t)-result+100;phase=9;return;}LN_STORAGE_STAMP(FAT);opening=UINT32_MAX;phase=4;}
     if(phase==4){if(opening==STORAGE_FILE_COUNT){
             LN_STORAGE_STAMP(FILES);
-            if((found&127u)!=127u){phase=6;return;}
+            if((found&REQUIRED_STORAGE_FILES)!=REQUIRED_STORAGE_FILES){phase=6;return;}
             uint32_t count=0;for(uint32_t i=0;i<STORAGE_FILE_COUNT;++i)if(found&(1u<<i))proof_files[count++]=files[i];
             if(!ln_fat32_validate_set(&volume,proof_files,count,next_generation())){error=7;phase=9;return;}
             phase=7;return;
@@ -368,6 +431,42 @@ void ln_storage_step(void){storage_step(false);}
 void ln_storage_step_deferred(void){storage_step(true);}
 bool ln_storage_busy(void){return locked||background_running||(phase>=1&&phase<6)||phase==7;}
 bool ln_storage_mounted(void){return phase==6&&volume.mounted;}
+#ifdef LINNET_N58_ROOT_PREPARE_CANDIDATE
+bool ln_storage_readonly_volume(struct ln_storage_readonly_volume *out){
+    uintptr_t start=(uintptr_t)out;
+    if(!out||(start&7u)||start>UINTPTR_MAX-sizeof(*out))return false;
+#define OBSERVE_SEPARATE(value) do {uintptr_t p=(uintptr_t)&(value);if(!(start+sizeof(*out)<=p||p+sizeof(value)<=start))return false;}while(0)
+    OBSERVE_SEPARATE(volume);OBSERVE_SEPARATE(files);OBSERVE_SEPARATE(proof_files);OBSERVE_SEPARATE(mbr);
+#undef OBSERVE_SEPARATE
+    struct ln_block_info block;ln_block_snapshot(&block);
+    if(!ln_storage_mounted()||ln_storage_busy()||pending||media_owner||fixed_owner||media_wake_ticket||
+       volume.config.writable||volume.state||!volume.epoch||volume.epoch==UINT32_MAX||
+       !block.ready||block.initializing||block.quarantined||block.pending||
+       volume.config.disk_sectors!=block.sectors||!volume.partition_sectors||
+       volume.partition>=block.sectors||volume.partition_sectors>block.sectors-volume.partition)return false;
+    const struct ln_storage_readonly_volume value={.partition=volume.partition,.sectors=volume.partition_sectors,
+        .disk_sectors=volume.config.disk_sectors,.mount_epoch=volume.epoch};
+    *out=value;return true;
+}
+#ifdef LINNET_N58_INITIAL_COMMISSION_CANDIDATE
+bool ln_storage_initial_commission_freeze(const void *owner,uint32_t mapper,uint32_t mount){
+    struct ln_storage_readonly_volume v;
+    if(!owner||initial_commission_owner||!mapper||mapper==UINT32_MAX||!mount||mount==UINT32_MAX||
+       !ln_storage_readonly_volume(&v)||v.mount_epoch!=mount||ln_n58_volume_source_epoch()!=mapper||
+       !ln_block_initial_commission_idle()||!ln_n58_nand_dma_idle())return false;
+    /* The native Root coordinator and this service run in one foreground
+     * lane. No callback or USB dispatch occurs across this ownership change. */
+    initial_commission_owner=owner;initial_commission_mapper_epoch=mapper;initial_commission_mount_epoch=mount;
+    locked=true;ln_block_allow_idle(false);ln_fat32_abandon(&volume);stores_ready=false;settings_invalidate();
+    return ln_storage_initial_commission_frozen(owner,mapper,mount);
+}
+bool ln_storage_initial_commission_frozen(const void *owner,uint32_t mapper,uint32_t mount){
+    return owner&&owner==initial_commission_owner&&mapper==initial_commission_mapper_epoch&&
+        mount==initial_commission_mount_epoch&&locked&&!pending&&!media_owner&&!fixed_owner&&!media_wake_ticket&&
+        !background_running&&!volume.mounted&&ln_block_initial_commission_idle()&&ln_n58_nand_dma_idle();
+}
+#endif
+#endif
 #if defined(LINNET_TARGET_VIDEO5G_M25) && defined(LINNET_IMAGE_OS)
 static bool resident_ready(struct ln_resident_media *r){
     struct ln_ata_state device;ln_ata_state_snapshot(&device);
@@ -452,10 +551,20 @@ void ln_storage_video_browse(bool active,bool activity){
     if(ln_block_submit(LN_BLOCK_WAKE,0,0,0,MEDIA_WAKE_GENERATION,now+30000000u,&media_wake_ticket))
         video_wake_requested=true;
 }
-uint32_t ln_storage_disk_sector_bytes(void){return partition_scale*512u;}
+uint32_t ln_storage_disk_sector_bytes(void){return (partition_scale?partition_scale:1u)*512u;}
 bool ln_storage_startup_complete(void){return phase==6||phase==9;}
-bool ln_storage_prepared(void){return ln_storage_mounted()&&volume.mounted==1&&volume.write_proven&&(found&127u)==127u&&files[0].size==LINNET_OS_CAPACITY&&files[1].size==LINNET_OS_CAPACITY&&
-    files[2].size==512&&files[3].size==512&&files[4].size==512&&files[5].size==512&&files[6].size==0x400000u;}
+bool ln_storage_failed(uint32_t *reason){if(phase!=9)return false;if(reason)*reason=error;return true;}
+static bool prepared_files(void){
+    return (found&REQUIRED_STORAGE_FILES)==REQUIRED_STORAGE_FILES&&
+        files[0].size==LINNET_OS_CAPACITY&&files[1].size==LINNET_OS_CAPACITY&&
+#ifndef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+        files[2].size==512&&files[3].size==512&&
+#else
+        files[18].size==ln_n58_recovery_os_recovery_bytes()&&files[18].size>=132u&&
+#endif
+        files[4].size==512&&files[5].size==512&&files[6].size==0x400000u;
+}
+bool ln_storage_prepared(void){return ln_storage_mounted()&&volume.mounted==1&&volume.write_proven&&prepared_files();}
 uint32_t ln_storage_capacity(uint32_t file){return file<STORAGE_FILE_COUNT&&(found&(1u<<file))?files[file].size:0;}
 bool ln_storage_game_saves_available(void){
     if(!ln_storage_prepared()||ln_storage_capacity(LN_STORAGE_GAMESAVE0)!=524288u||
@@ -471,9 +580,7 @@ bool ln_storage_game_saves_available(void){
 int ln_storage_prepare_writes(void){
     if(ln_storage_busy())return 0;
     if(ln_storage_prepared())return 1;
-    if(!ln_storage_mounted()||volume.mounted!=1||(found&127u)!=127u||
-       files[0].size!=LINNET_OS_CAPACITY||files[1].size!=LINNET_OS_CAPACITY||files[2].size!=512||files[3].size!=512||
-       files[4].size!=512||files[5].size!=512||files[6].size!=0x400000u||
+    if(!ln_storage_mounted()||volume.mounted!=1||!prepared_files()||
        !ln_fat32_proof_pending(&volume))return -1;
     if(pending||media_owner)return 0;
     if(!ln_fat32_refresh_proof(&volume,next_generation()))return -1;
@@ -676,8 +783,20 @@ int ln_storage_async_poll_deferred(uint32_t ticket,uint32_t *transferred){
     int result=ln_storage_async_poll(ticket,transferred);
     --deferred_runtime_poll_depth;return result;
 }
-bool ln_storage_quiesce_ready(void){return !locked&&!pending&&!ln_storage_busy();}
+bool ln_storage_quiesce_ready(void){
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    if(native_relocation_lock)return ln_n58_recovery_os_relocation_state()==4u;
+    if(native_update_lock)return ln_n58_recovery_os_update_state()==2;
+#endif
+    return !locked&&!pending&&!ln_storage_busy();
+}
 static int storage_quiesce(bool image_handoff){
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    /* The native updater already owns a successfully flushed/frozen queue.
+     * Never submit another old-adapter FLUSH after its Root was replaced. */
+    if(native_relocation_lock)return ln_n58_recovery_os_relocation_state()==4u;
+    if(native_update_lock)return ln_n58_recovery_os_update_state()==2;
+#endif
     if(!ln_storage_quiesce_ready())return 0;
     struct ln_block_info info;ln_block_snapshot(&info);
     if(!info.ready)return !info.quarantined&&!found;
@@ -691,11 +810,19 @@ static int storage_quiesce(bool image_handoff){
 #else
     (void)image_handoff;
 #endif
-    uint32_t deadline=ln_time_us()+30000000u;int result;
+    uint32_t deadline=ln_time_us()+LN_BLOCK_MAX_DEADLINE_US;int result;
     /* No FAT owner needs executive service after the admission check. Avoid
      * admitting a new Photos/media read while closing the block queue. */
     ++deferred_runtime_poll_depth;
     do{
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+        /* Native ATA yields to a submitted panel frame. Runtime is suppressed
+         * here, so retire only that frame before advancing the block queue.
+         * Preserve its existing display deadline and never submit a new one. */
+        if(ln_display_busy()&&!ln_display_service(LINNET_DISPLAY_SERVICE_PAIRS)){
+            result=-1;break;
+        }
+#endif
         ln_storage_progress(0);
         result=keep_awake?ln_block_quiesce_keep_awake(ln_time_us(),deadline):
                           ln_block_quiesce(ln_time_us(),deadline);
@@ -705,6 +832,32 @@ static int storage_quiesce(bool image_handoff){
 }
 int ln_storage_quiesce(void){return storage_quiesce(false);}
 int ln_storage_handoff_quiesce(void){return storage_quiesce(true);}
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+bool ln_storage_native_update_frozen(void){return native_update_lock;}
+bool ln_storage_native_relocation_frozen(void){return native_relocation_lock;}
+int ln_storage_native_relocation_begin(const uint8_t request[72]){
+    if(native_update_lock||native_relocation_lock||native_health_lock||!health_checked||
+       !ln_storage_prepared()||ln_storage_busy()||pending||media_owner||fixed_owner||media_wake_ticket||
+       !ln_n58_recovery_os_relocation_allowed(request))return 0;
+    if(!ln_storage_quiesce())return 0;
+    native_relocation_lock=locked=true;ln_fat32_abandon(&volume);
+    stores_ready=false;settings_invalidate();
+    if(!ln_n58_recovery_os_relocation_begin(request)){phase=9;error=406;return 0;}
+    return 1;
+}
+int ln_storage_native_update_begin(const uint8_t *image,uint32_t bytes,const uint8_t expected[32]){
+    if(native_update_lock||native_relocation_lock||native_health_lock||!health_checked||!ln_storage_prepared()||
+       ln_storage_busy()||pending||media_owner||fixed_owner||media_wake_ticket||
+       !ln_n58_recovery_os_update_allowed(image,bytes,expected))return 0;
+    if(!ln_storage_quiesce())return 0;
+    /* All old callbacks completed before abandon. Keep the normal service
+     * locked even if the new owner refuses; only cold recovery may retry. */
+    native_update_lock=locked=true;ln_fat32_abandon(&volume);
+    stores_ready=false;settings_invalidate();
+    if(!ln_n58_recovery_os_update_begin(image,bytes,expected)){phase=9;error=405;return 0;}
+    return 1;
+}
+#endif
 int ln_storage_resume(void){return ln_block_resume();}
 int ln_storage_recover(void){
     if(locked||pending||ln_storage_busy()||!ln_block_recover(ln_time_us()))return 0;
@@ -721,29 +874,61 @@ int ln_storage_recover(void){
     ln_coverflow_history_reset();
     ln_coverflow_preview_reset();
 #endif
-    ln_fat32_abandon(&volume);phase=1;found=opening=error=0;stores_ready=false;
+    ln_fat32_abandon(&volume);phase=1;found=opening=error=0;stores_ready=false;settings_invalidate();
     next_generation();return 1;
 }
 int ln_storage_disk_mode(void){
-#if !defined(LINNET_PROFILE_RELEASE)
+#if !defined(LINNET_PROFILE_RELEASE) && !defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE)
     return ln_recovery_reboot(0,34);
 #else
     uint32_t sector_bytes=ln_storage_disk_sector_bytes();
+#if defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE) && defined(LINNET_IMAGE_OS)
+    struct ln_block_info mounted;ln_block_snapshot(&mounted);
+    if(!mounted.ready)return 0;
+#endif
     if(!ln_storage_quiesce()||!ln_platform_audio_idle())return 0;
-#if defined(LINNET_IMAGE_OS)
+#if defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE) && defined(LINNET_IMAGE_OS)
+    /* Finish the last PIO scanout. An idle panel has no DMA or storage
+     * ownership and can keep showing the last frame during the USB session. */
+    while(ln_display_busy()){
+        if(!ln_display_service(LINNET_DISPLAY_SERVICE_PAIRS))return 0;
+        ln_watchdog_feed();
+    }
+    if(!ln_display_framebuffer())return 0;
+    /* Disarming the watchdog masks IRQ and FIQ for a terminal handoff.
+     * Disk Mode also has a returning path, entered from the executive. */
+    uint32_t player_flags=ln_core_irq_save();
+#elif defined(LINNET_IMAGE_OS)
     extern bool ln_display_quiesce(void);
     if(!ln_display_quiesce())return 0;
 #endif
     ln_core_watchdog_disarm();ln_platform_quiesce();
-    if(!ln_platform_dma_idle()){ln_core_watchdog_arm();return 0;}
-    if(!ln_platform_enter_disk_mode(sector_bytes)){ln_core_watchdog_arm();return 0;}
+    if(!ln_platform_dma_idle()||!ln_platform_enter_disk_mode(sector_bytes)){
+        ln_core_watchdog_arm();
+#if defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE) && defined(LINNET_IMAGE_OS)
+        ln_core_irq_restore(player_flags);
+#endif
+        return 0;
+    }
+#if defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE) && defined(LINNET_IMAGE_OS)
+    /* Disk mode returns with its watchdog armed. Resume the executive's
+     * progress clock before the next tick evaluates its software deadline. */
+    ln_watchdog_feed();
+    if(!ln_n58_disk_resume_timer(player_flags))ln_n58_disk_return_failed(LN_N58_DISK_TIMER);
+    if(!ln_block_resume_external(ln_time_us()))ln_n58_disk_return_failed(LN_N58_DISK_QUEUE);
+    ln_fat32_abandon(&volume);next_generation();
+    found=opening=error=partition_scale=0;phase=1;
+    settings_invalidate();stores_ready=theme_available=theme_opened=false;
+    return 1;
+#else
     ln_core_watchdog_arm();
+#endif
     return 0;
 #endif
 }
 int ln_storage_restart(void){
     if(!ln_storage_quiesce()||!ln_platform_audio_idle())return 0;
-#if !defined(LINNET_PROFILE_RELEASE)
+#if !defined(LINNET_PROFILE_RELEASE) && !defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE)
     if(!ln_recovery_quiesce(0))return 0;
 #elif defined(LINNET_IMAGE_OS)
     extern bool ln_display_quiesce(void);if(!ln_display_quiesce())return 0;
@@ -766,6 +951,7 @@ static int state_write(void *context,uint32_t copy,const uint8_t data[512]){
     return copy<2?ln_storage_write((uint32_t)(uintptr_t)context+copy,0,data,512):0;
 }
 static int flush_callback(void *context){(void)context;return ln_storage_flush();}
+#ifndef LINNET_N58_NATIVE_STORAGE_CANDIDATE
 static int image_read(void *context,uint32_t slot,uint32_t offset,uint8_t *data,uint32_t length){
     (void)context;return slot<2?ln_storage_read(slot,offset,data,length):0;
 }
@@ -773,10 +959,11 @@ static int image_write(void *context,uint32_t slot,uint32_t offset,const uint8_t
     (void)context;return slot<2?ln_storage_write(slot,offset,data,length):0;
 }
 static uint32_t image_capacity(void *context,uint32_t slot){(void)context;return slot<2?ln_storage_capacity(slot):0;}
+#endif
 /* Optional history is independent of boot metadata and settings. It never authorizes a boot
  * or blocks one merely because the sidecars are absent or their records corrupt.
  * Invalid FAT allocation still fails the shared write-safety proof. */
-#if !defined(LINNET_PROFILE_RELEASE)
+#if !defined(LINNET_PROFILE_RELEASE) && !defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE)
 static void history_open(void){
     if(history_opened||!stores_ready||ln_storage_busy())return;
     history_opened=true;
@@ -821,14 +1008,30 @@ static void history_save(uint32_t reason,uint32_t failed,uint32_t fallback,
 #endif
 }
 #endif
+static int open_settings(void){
+    if(settings_opened)return settings_store.ready&&!settings_store.poisoned;
+    if(ln_storage_busy()||!ln_storage_mounted()||
+       ln_storage_capacity(LN_STORAGE_STATE0)!=512u||ln_storage_capacity(LN_STORAGE_STATE1)!=512u)return 0;
+    struct ln_state_io sio={(void *)(uintptr_t)LN_STORAGE_STATE0,state_read,state_write,flush_callback};
+    /* ln_state_open reads and validates both records. Supplying the existing
+     * callbacks grants no writes: publication still requires preparation. */
+    settings_opened=true;
+    if(ln_state_open(&settings_store,&sio)<0){error=400;return 0;}
+    return 1;
+}
 static int open_stores(void){
     if(stores_ready)return 1;
     /* Status queries may arrive while media owns FAT. A refused read then
      * means busy, not corrupt state; leave unopened stores intact and defer. */
     if(ln_storage_busy()||!ln_storage_prepared())return 0;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    /* Native Boot state belongs exclusively to the selected physical Root4.
+     * Settings/theme may use ordinary FAT stores; BOOT0/1 never authorize it. */
+    if(!open_settings())return 0;
+    stores_ready=true;theme_opened=false;return 1;
+#else
     struct ln_state_io bio={(void *)(uintptr_t)LN_STORAGE_BOOT0,state_read,state_write,flush_callback};
-    struct ln_state_io sio={(void *)(uintptr_t)LN_STORAGE_STATE0,state_read,state_write,flush_callback};
-    if(ln_state_open(&boot_store,&bio)!=1||ln_state_open(&settings_store,&sio)!=1){error=400;return 0;}
+    if(ln_state_open(&boot_store,&bio)!=1||!open_settings()){error=400;return 0;}
     struct ln_update_io io={0,image_read,image_write,flush_callback,image_capacity,ln_storage_progress};
     struct ln_image_policy policy={LINNET_TARGET_NUMBER,
 #if defined(LINNET_PROFILE_RELEASE) && !(defined(LINNET_TARGET_CLASSIC6G_N25) && defined(LINNET_IMAGE_BOOT))
@@ -850,6 +1053,7 @@ static int open_stores(void){
 #endif
 #endif
     return 1;
+#endif
 }
 #if defined(LINNET_IMAGE_BOOT) && (LINNET_BOOT_APPLE_FALLBACK || LINNET_BOOT_SELECTOR_ROCKBOX)
 void ln_storage_boot_choice(uint32_t choice){if(!boot_choice&&choice>=1u&&choice<=4u)boot_choice=choice;}
@@ -936,16 +1140,10 @@ uint32_t ln_storage_boot_options(void){
 uint32_t ln_storage_boot_default(uint32_t options){
     if(!options||!ln_storage_mounted()||ln_storage_busy())return 1u;
     struct ln_fat32_file config_file;
-    uint8_t config[512];
-    static const uint8_t magic[8]={'L','N','S','T','A','R','T','1'};
+    uint8_t config[LINNET_STARTUP_SETTINGS_SIZE];
     if(!selector_open("/.LINNET/STARTUP.CFG",&config_file)||config_file.size!=sizeof(config)||
-       !selector_read(&config_file,0,config,sizeof(config)))return 1u;
-    for(uint32_t i=0;i<8u;++i)if(config[i]!=magic[i])return 1u;
-    if(ln_read_le32(config+8u)!=LINNET_TARGET_NUMBER||
-       ln_crc32(config,508u)!=ln_read_le32(config+508u))return 1u;
-    for(uint32_t i=16u;i<508u;++i)if(config[i])return 1u;
-    uint32_t choice=ln_read_le32(config+12u);
-    return choice>=1u&&choice<=3u&&(options&(1u<<(choice-1u)))?choice:1u;
+       !selector_read(&config_file,0,config,sizeof(config)))return LN_STARTUP_LINNET;
+    return ln_boot_startup_default(config,sizeof(config),LINNET_TARGET_NUMBER,options);
 }
 #if LINNET_BOOT_SELECTOR_ROCKBOX
 static int selector_rockbox(void){
@@ -1147,12 +1345,35 @@ void ln_storage_boot(void){
 #endif
 }
 void ln_storage_healthy(uint32_t readiness){
-#if defined(LINNET_IMAGE_OS)
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    (void)readiness;
+    if(!health_checked){
+        unsigned native=ln_n58_recovery_os_state(0);
+        if(native_health_lock){
+            /* Let controller recovery progress through the normal block poll,
+             * but keep FAT/UI consumers from queuing requests with deadlines
+             * while Boot confirmation owns the namespace. */
+            if(native==2){native_health_lock=locked=false;health_checked=true;phase=9;error=404;}
+            else if(native==1&&ln_n58_recovery_os_confirmed()){
+                native_health_lock=locked=false;health_checked=true;
+            }
+        }else if(!locked&&!pending&&!media_owner&&!fixed_owner&&!background_running){
+            if(ln_n58_recovery_os_confirm()){
+                if(native==1&&ln_n58_recovery_os_confirmed())health_checked=true;
+                else native_health_lock=locked=true;
+            }
+        }
+    }
+#elif defined(LINNET_IMAGE_OS)
     if(health_checked||ln_storage_busy()||
        (readiness&LINNET_BOOT_HEALTH_ALL)!=LINNET_BOOT_HEALTH_ALL)return;
     if(health_open_attempts&&(int32_t)(ln_time_us()-health_retry_at)<0)return;
     uint8_t bytes[80];for(uint32_t i=0;i<20;++i){uint32_t v=handoff[i];for(uint32_t j=0;j<4;++j)bytes[i*4+j]=(uint8_t)(v>>(j*8));}
-    if(ln_read_le32(bytes)!=0x444e4148u||bytes[4]>1||ln_crc32(bytes,76)!=ln_read_le32(bytes+76)){
+    /* This slot is shared with native loader/return owners. Only HAND is
+     * ours to consume; an unrelated retained record must survive OS health
+     * polling, including an authenticated RAM loader's return contract. */
+    if(ln_read_le32(bytes)!=0x444e4148u){health_checked=true;return;}
+    if(bytes[4]>1||ln_crc32(bytes,76)!=ln_read_le32(bytes+76)){
         health_checked=true;handoff[0]=0;return;
     }
     const uint8_t build[32]=LINNET_BUILD_ID_BYTES;
@@ -1174,6 +1395,11 @@ void ln_storage_healthy(uint32_t readiness){
 #endif
 }
 int ln_storage_update(uint32_t action,const uint8_t *data,uint32_t length,uint32_t offset){
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    /* Native update routing is supplied by the Root4 owner. Never stage an
+     * authoritative v3/BOOT0 transition over the active native namespace. */
+    (void)action;(void)data;(void)length;(void)offset;return 0;
+#else
     /* Directory discovery can invalidate the FAT write proof after stores were
      * opened.  Recheck it before every update action; otherwise UPDATE_BEGIN
      * could poison the cached state store when its publication is refused by
@@ -1189,24 +1415,34 @@ int ln_storage_update(uint32_t action,const uint8_t *data,uint32_t length,uint32
         (uint8_t *)(uintptr_t)LINNET_STAGE_ADDRESS,LINNET_STAGE_CAPACITY);
     }
     return 0;
+#endif
 }
 void ln_storage_update_snapshot(uint32_t words[16]){
     if(!words)return;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_recovery_os_update_snapshot(words);
+#else
     int available=stores_ready&&ln_storage_prepared();
     uint32_t v[16]={0x41545355u,(uint32_t)available,updater.ready,boot_store.generation,updater.boot.generation,
         updater.boot.confirmed_slot,updater.boot.candidate_slot,updater.boot.attempt_pending,updater.boot.attempts,
         updater.image[0].length,updater.image[1].length,updater.upload_active,updater.upload_slot,updater.upload_offset,boot_store.poisoned,error};
     for(uint32_t i=0;i<16;++i)words[i]=v[i];
+#endif
 }
 void ln_storage_update_state(uint32_t words[16]){
     (void)open_stores();
     ln_storage_update_snapshot(words);
 }
 int ln_storage_settings(bool write,uint8_t *data,uint32_t *length){
-    if(!data||!length||!open_stores())return 0;
+#ifdef LINNET_N58_BOOT_SETTINGS_PROGRAM_CANDIDATE
+    extern int ln_n58_boot_settings(bool,uint8_t *,uint32_t *);
+    return ln_n58_boot_settings(write,data,length);
+#else
+    if(!data||!length||(write&&!ln_storage_prepared())||!open_settings())return 0;
     if(write)return *length<=480&&ln_state_publish(&settings_store,data,*length);
     if(*length<settings_store.length)return 0;*length=settings_store.length;
     for(uint32_t i=0;i<*length;++i)data[i]=settings_store.payload[i];return 1;
+#endif
 }
 int ln_storage_theme(bool write,uint8_t *data,uint32_t *length){
     if(!data||!length)return -1;

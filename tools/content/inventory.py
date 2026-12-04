@@ -8,6 +8,7 @@ import stat
 from .guard import guarded_path as _plain
 
 KINDS = ("Music", "Notes", "Photos", "Videos")
+APPLE_PHOTO_DIRECTORIES = frozenset(("full resolution", "thumbs", "@itunes"))
 VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mov", ".mkv", ".avi", ".webm", ".mpg", ".mpeg", ".wmv", ".ipvf"}
 
 
@@ -26,15 +27,25 @@ def extensions(kind):
     raise ValueError("Unknown media folder")
 
 
-def source_folders(root, kind):
+def allows_apple_media(target_id):
+    """Whether Linnet can prepare media from this target’s Apple library."""
+    if target_id is None:
+        return True
+    from tools.studio.targets import TARGETS, ALIASES
+    spec = TARGETS.get(ALIASES.get(target_id))
+    return bool(spec and 'apple_library_model' in spec['retail'])
+
+
+def source_folders(root, kind, *, target_id=None):
     root = Path(root)
     folders = [root / kind]
-    if kind in ("Music", "Videos"):
+    if allows_apple_media(target_id) and kind in ("Music", "Videos"):
         folders.append(root / "iPod_Control" / "Music")
     return [folder for folder in folders if folder.is_dir()]
 
 
-def file_records(folder, *, allowed=None, inodes=None, checkpoint=None, progress=None):
+def file_records(folder, *, allowed=None, inodes=None, inode_extensions=None, checkpoint=None, progress=None,
+                 excluded_directories=()):
     if checkpoint:
         checkpoint()
     if not folder.exists():
@@ -49,8 +60,11 @@ def file_records(folder, *, allowed=None, inodes=None, checkpoint=None, progress
             progress(len(found))
         if checkpoint:
             checkpoint()
-        with os.scandir(directories.pop()) as entries:
+        directory = directories.pop()
+        with os.scandir(directory) as entries:
             for entry in entries:
+                if directory == folder and entry.name.casefold() in excluded_directories:
+                    continue
                 if checkpoint:
                     checkpoint()
                 info = entry.stat(follow_symlinks=False)
@@ -60,7 +74,7 @@ def file_records(folder, *, allowed=None, inodes=None, checkpoint=None, progress
                 if stat.S_ISDIR(info.st_mode):
                     directories.append(path)
                 elif stat.S_ISREG(info.st_mode) and (allowed is None or path.suffix.lower() in allowed):
-                    if inodes is not None:
+                    if inodes is not None and (inode_extensions is None or path.suffix.lower() in inode_extensions):
                         # Windows directory stats omit file IDs. Fetch the
                         # complete stat once so metadata readers can reuse it.
                         if os.name == 'nt':
@@ -79,11 +93,13 @@ def file_records(folder, *, allowed=None, inodes=None, checkpoint=None, progress
     return sorted(found, key=lambda item: (str(item[0]).casefold(), str(item[0])))
 
 
-def collect_records_by_kind(root, kinds=KINDS, *, include_inodes=True, checkpoint=None, progress=None):
+def collect_records_by_kind(root, kinds=KINDS, *, target_id=None, include_inodes=True, inode_extensions=None,
+                            checkpoint=None, progress=None):
     if checkpoint:
         checkpoint()
     kinds = tuple(kinds)
-    inode_folders = set(source_folders(root, 'Music')) if include_inodes and 'Music' in kinds else set()
+    inode_folders = (set(source_folders(root, 'Music', target_id=target_id))
+                     if include_inodes and 'Music' in kinds else set())
     folders, result = {}, _RecordInventory()
     for kind in kinds:
         if progress:
@@ -93,10 +109,12 @@ def collect_records_by_kind(root, kinds=KINDS, *, include_inodes=True, checkpoin
         if kind not in KINDS:
             raise ValueError("Unknown media folder")
         result[kind] = []
-        for folder in source_folders(root, kind):
+        for folder in source_folders(root, kind, target_id=target_id):
             if folder not in folders:
                 folders[folder] = file_records(
-                    folder, inodes=result.inodes if folder in inode_folders else None,
+                    folder, inodes=result.inodes if folder in inode_folders else None, inode_extensions=inode_extensions,
+                    excluded_directories=APPLE_PHOTO_DIRECTORIES if (
+                        kind == 'Photos' and not allows_apple_media(target_id)) else (),
                     checkpoint=checkpoint, progress=(lambda count: progress(
                         'Reading ' + kind.lower() + f' folders · {count:,} files found')) if progress else None)
             result[kind].extend(folders[folder])
@@ -132,15 +150,16 @@ def skipped_paths(state, kind):
 
 
 def scan(root, kinds=KINDS, skipped=None, *, records_by_kind=None, retail_photos=None,
-         fingerprint_kinds=None, retail_tracks=None, checkpoint=None, progress=None):
+         fingerprint_kinds=None, retail_tracks=None, target_id=None, checkpoint=None, progress=None):
     if checkpoint:
         checkpoint()
     root = Path(root).resolve(strict=True)
     kinds = tuple(kinds)
     if records_by_kind is None:
         records_by_kind = collect_records_by_kind(
-            root, kinds, include_inodes=False, checkpoint=checkpoint, progress=progress)
+            root, kinds, target_id=target_id, include_inodes=False, checkpoint=checkpoint, progress=progress)
     skipped = skipped or {}
+    apple_media = allows_apple_media(target_id)
     fingerprint_kinds = set(KINDS if fingerprint_kinds is None else fingerprint_kinds)
     inodes = getattr(records_by_kind, 'inodes', {})
     result = {}
@@ -203,7 +222,7 @@ def scan(root, kinds=KINDS, skipped=None, *, records_by_kind=None, retail_photos
                 ignored += 1
         if fingerprint and cover_rows:
             rows.extend(row for folder, row in cover_rows if folder in music_folders)
-        if fingerprint and kind in ('Music', 'Videos'):
+        if apple_media and fingerprint and kind in ('Music', 'Videos'):
             database = root / 'iPod_Control/iTunes/iTunesDB'
             _plain(database, root)
             if database.is_file():
@@ -220,7 +239,7 @@ def scan(root, kinds=KINDS, skipped=None, *, records_by_kind=None, retail_photos
                 from .retail_media import available_tracks
                 tracks = available_tracks(root) if retail_tracks is None else retail_tracks
                 rows.append(('album-art', artwork_signature(tracks.values())))
-        if kind == 'Photos':
+        if apple_media and kind == 'Photos':
             from .retail_media import images
             photos = retail_photos if retail_photos is not None else images(root)
             for photo in photos:

@@ -12,9 +12,9 @@ import uuid
 
 from . import media_manager as manager
 from .host_state import cache_root, file_stamp, save_json
-from .inventory import collect_records_by_kind, skipped_paths, scan as scan_sources
+from .inventory import APPLE_PHOTO_DIRECTORIES, allows_apple_media, collect_records_by_kind, skipped_paths, scan as scan_sources
 from .guard import guarded_path as _plain, guard_volume as _volume_guard, hash_file
-from .publish import _bounded, _exclusive, _write_verified, _finish_backups
+from .publish import _bounded, _exclusive, _write_verified, _finish_backups, _recheck_parents
 from .video_catalog import (CATALOG_MAX_BYTES, decode as _decode_catalog, encode as _encode_catalog,
                             read_file as _read_catalog_file)
 
@@ -122,7 +122,7 @@ def restore_video_catalog_backup(identity, name, sha256, catalog_sha256):
             _plain(path, root)
         guard = lambda: _volume_guard(identity)
         guard()
-        _copy_verified(catalog, backup, damaged, root, guard)
+        _copy_verified(catalog, backup, damaged, root, guard, native_identity=identity)
         record = dict(operation='restore-video-catalog-backup', damaged=backup.relative_to(root).as_posix(),
                       damaged_sha256=catalog_sha256, candidate=candidate.relative_to(root).as_posix(),
                       candidate_sha256=sha256, started=time.time())
@@ -187,8 +187,10 @@ def list_items(identity, *, records_by_kind=None, retail_photos=None, retail_tra
     if not _validated_identity:
         identity = manager.refresh(identity)
     root = Path(identity['root']).resolve(strict=True)
+    target_id = identity['target_id']
+    apple_media = allows_apple_media(target_id)
     if records_by_kind is None:
-        records_by_kind = collect_records_by_kind(root)
+        records_by_kind = collect_records_by_kind(root, target_id=target_id)
     catalog_errors = []
     if category_errors is None:
         _, _, entries, resolved_videos = _catalog(root, with_paths=True)
@@ -211,12 +213,16 @@ def list_items(identity, *, records_by_kind=None, retail_photos=None, retail_tra
                                music_inodes=getattr(records_by_kind, 'inodes', None),
                                target=identity['target_id'])
     from .retail_media import available_tracks, media_kind, metadata as retail_metadata, images as retail_images
-    if retail_tracks is None:
-        retail_tracks = available_tracks(root, known_records=music_records,
-                                         known_inodes=getattr(records_by_kind, 'inodes', None))
-    if progress:
-        progress('Reading Apple music details…')
-    retail = retail_metadata(root, tracks_rows=retail_tracks)
+    retail = {}
+    if apple_media:
+        if retail_tracks is None:
+            retail_tracks = available_tracks(root, known_records=music_records,
+                                             known_inodes=getattr(records_by_kind, 'inodes', None))
+        if progress:
+            progress('Reading Apple music details…')
+        retail = retail_metadata(root, tracks_rows=retail_tracks)
+    else:
+        retail_tracks = {}
     from .host_state import cache_data_directory
     source_metadata = _source_music_metadata(root, music_records, cache_data_directory(cache_root(identity)), retail, metadata,
                                              identity['target_id'], cache_scope=identity.get('media_cache_volume_scope'),
@@ -259,7 +265,9 @@ def list_items(identity, *, records_by_kind=None, retail_photos=None, retail_tra
                     description=("This Apple audio format isn't supported by Linnet. Use Apple OS or add an unprotected AAC, MP3 or WAV copy."
                                  if apple_only else 'Apple-managed media must be removed with Apple software.' if managed
                                  else 'Removing this source requires preparing its media type afterward.')))
-    photos = retail_photos if retail_photos is not None else retail_images(root)
+    photos = []
+    if apple_media:
+        photos = retail_photos if retail_photos is not None else retail_images(root)
     for photo in photos:
         result.append(dict(id='retail-photo:' + str(photo['key']), category='original', kind='Photos',
                            title=photo['title'], path=str(root / photo['relative']), source=photo['source'],
@@ -461,6 +469,7 @@ def _music_metadata(root, *, music_records=None, music_inodes=None, target=None)
                 for (member,) in struct.iter_unpack('<I', memoryview(data)[start:start + length * 4]):
                     owners[member] = owner
         result, artwork_paths = {}, {}
+        artwork_parents = {} if fields[12] > 4 else None
         for index in range(count):
             title, artist, album, location, genre = map(string, struct.unpack_from('<5I', data, offset + index * width + 52))
             path = source_path(location)
@@ -468,7 +477,7 @@ def _music_metadata(root, *, music_records=None, music_inodes=None, target=None)
             if art < fields[12] and art not in artwork_paths:
                 location = string(struct.unpack_from('<I', data, fields[13] + art * 32 + 8)[0])
                 candidate = root / location.lstrip('/')
-                _plain(candidate, root)
+                _plain(candidate, root, parents=artwork_parents)
                 artwork_paths[art] = str(candidate) if candidate.is_relative_to(root / '.LINNET' / 'ART') else ''
             artwork = artwork_paths.get(art, '')
             record_at = offset + index * width
@@ -482,6 +491,8 @@ def _music_metadata(root, *, music_records=None, music_inodes=None, target=None)
                 album_artist=owners.get(index, artist),
                 compatibility_issue=compatibility_issue(dict(codec=codec, channels=channels,
                                                               rate=rate, bits=bits), target))
+        if artwork_parents:
+            _recheck_parents(artwork_parents, root)
         return result
     except (OSError, ValueError, UnicodeError, struct.error):
         return {}
@@ -516,6 +527,9 @@ def remove_supporting_file(identity, kind, relative, *, expected_bytes, expected
                            expected_sha256):
     """Trash one reviewed supporting file in an ordinary source folder."""
     parts = _supporting_parts(kind, relative)
+    if (kind == 'Photos' and not allows_apple_media(identity['target_id']) and
+            parts[1].casefold() in (*APPLE_PHOTO_DIRECTORIES, 'photo database')):
+        raise ValueError('Apple photo folders are outside the Nano’s Linnet library.')
     if (type(expected_bytes) is not int or expected_bytes < 0 or
             type(expected_mtime_ns) is not int or not isinstance(expected_sha256, str) or
             len(expected_sha256) != 64 or any(c not in '0123456789abcdef' for c in expected_sha256)):
@@ -643,10 +657,10 @@ def organize_videos(identity):
         return dict(summary=f'{len(moves)} videos renamed · {len(entries) - len(updated)} missing entries cleared.', receipt='', **cleanup)
 
 
-def _removal_items(root, *, allow_video_error=False):
+def _removal_items(root, *, target_id, allow_video_error=False):
     """Validate mutation IDs and file stamps without loading display metadata."""
     from .retail_media import images as retail_images
-    records_by_kind = collect_records_by_kind(root)
+    records_by_kind = collect_records_by_kind(root, target_id=target_id)
     try:
         _, _, entries, resolved_videos = _catalog(root, with_paths=True)
     except (OSError, ValueError, UnicodeError, struct.error):
@@ -664,9 +678,10 @@ def _removal_items(root, *, allow_video_error=False):
                 continue
             row = _row('original', kind, path.name, path, 'Source on iPod', info=info)
             result[row['id']] = row
-    for photo in retail_images(root, render=False):
-        key = 'retail-photo:' + str(photo['key'])
-        result[key] = dict(id=key, category='original', kind='Photos', removable=False)
+    if allows_apple_media(target_id):
+        for photo in retail_images(root, render=False):
+            key = 'retail-photo:' + str(photo['key'])
+            result[key] = dict(id=key, category='original', kind='Photos', removable=False)
     for kind, name in (('Music', '.LINNET/LIBRARY.PDB'), ('Photos', '.LINNET/PHOTOS/LIBRARY.PIM'), ('Notes', '.LINNET/NOTES/LIBRARY.NNT')):
         path = root / name
         _plain(path, root)
@@ -685,7 +700,8 @@ def _remove(identity, items):
     identity = manager.refresh(identity)
     allow_video_error = bool(items) and all(isinstance(item, dict) and
         item.get('kind') in ('Music', 'Photos', 'Notes') for item in items)
-    fresh = _removal_items(root, allow_video_error=allow_video_error)
+    target_id = identity['target_id']
+    fresh = _removal_items(root, target_id=target_id, allow_video_error=allow_video_error)
     selected = []
     selected_ids = set()
     for item in items:
@@ -797,7 +813,8 @@ def _remove(identity, items):
             saved_state = json.loads(cache_path.read_text(encoding='utf-8'))
             saved_music = saved_state.get('Music', {})
             skipped = {'Music': skipped_paths(saved_state, 'Music')}
-            fingerprint = scan_sources(root, ('Music',), skipped=skipped)['Music']['fingerprint']
+            fingerprint = scan_sources(root, ('Music',), skipped=skipped,
+                                       target_id=target_id)['Music']['fingerprint']
             signature = saved_music.get('signature', '')
             outputs = saved_music.get('outputs', [])
             if signature.endswith(':' + fingerprint) and any(
@@ -836,7 +853,7 @@ def _remove(identity, items):
                 destination = trash / item['relative']
                 _volume_guard(identity); _plain(item['source'], root); _plain(destination, root)
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                _copy_verified(item['source'], destination, item, root, lambda: _volume_guard(identity))
+                _copy_verified(item['source'], destination, item, root, lambda: _volume_guard(identity), native_identity=identity)
         if music_before is not None:
             backup = trash / 'LIBRARY.PDB.before'
             _write_verified(backup, music_before, 'Music index backup verification failed')
@@ -857,7 +874,7 @@ def _remove(identity, items):
                 cover_temporary = staged_cover
                 cover_digest = _hash(staged_cover)
                 backup = trash / 'COVERS.CFL.before'
-                _copy_verified(cover_index, backup, cover_before, root, lambda: _volume_guard(identity))
+                _copy_verified(cover_index, backup, cover_before, root, lambda: _volume_guard(identity), native_identity=identity)
                 report['coverflow_backup'] = str(backup)
                 save_json(receipt, report)
         if remaining != entries:
@@ -945,7 +962,8 @@ def _remove(identity, items):
                 try:
                     cache_path, saved_state, skipped = music_cache
                     saved_music = saved_state['Music']
-                    fingerprint = scan_sources(root, ('Music',), skipped=skipped)['Music']['fingerprint']
+                    fingerprint = scan_sources(root, ('Music',), skipped=skipped,
+                                               target_id=target_id)['Music']['fingerprint']
                     saved_music['signature'] = saved_music['signature'].rsplit(':', 1)[0] + ':' + fingerprint
                     updated_digests = {
                         '.linnet/library.pdb': hashlib.sha256(music_after).hexdigest(),
@@ -961,8 +979,8 @@ def _remove(identity, items):
         remaining_kinds = set()
         if report['requires_update']:
             manager.refresh(identity)
-            remaining_kinds = {row['kind'] for row in _removal_items(root, allow_video_error=allow_video_error).values()
-                               if row['category'] == 'original'}
+            remaining = _removal_items(root, target_id=target_id, allow_video_error=allow_video_error)
+            remaining_kinds = {row['kind'] for row in remaining.values() if row['category'] == 'original'}
         empty = [kind for kind in report['requires_update'] if kind not in remaining_kinds]
         report['empty_folders'] = empty
         report['complete'] = True

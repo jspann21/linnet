@@ -58,7 +58,7 @@ def _download(url, sha256):
     return target
 
 
-def _extract(archive, destination):
+def _extract(archive, destination, *, exclude=()):
     destination.mkdir(parents=True, exist_ok=True)
     # Windows includes bsdtar, including Zstandard support. Using it here also
     # keeps setup compatible with Python versions before tarfile gained Zstd.
@@ -70,7 +70,8 @@ def _extract(archive, destination):
            for name in names):
         raise ValueError("Apple tool archive contains an unsafe path")
     with archive.open("rb") as stream:
-        _run(["tar.exe", "-xf", "-"], stdin=stream, cwd=destination)
+        _run(["tar.exe", "-xf", "-", *("--exclude=" + name for name in exclude)],
+             stdin=stream, cwd=destination)
 
 
 def _compiler():
@@ -181,7 +182,10 @@ def _windows_build(work, output):
     _port_libgpod(source)
     row = next(row for row in spec["packages"] if row["name"] == "gdk-pixbuf2")
     _extract(_download(row["source_url"], row["source_sha256"]), work)
-    _extract(work / "mingw-w64-gdk-pixbuf2/gdk-pixbuf-2.44.7.tar.xz", work)
+    # Reference-image symlinks are unused by this build and cannot be created
+    # on Windows without extra privileges. Keep setup usable with stock Windows.
+    _extract(work / "mingw-w64-gdk-pixbuf2/gdk-pixbuf-2.44.7.tar.xz", work,
+             exclude=("*/tests/*",))
     _build_pixbuf(compiler, sdk, work / "gdk-pixbuf-2.44.7", work, output)
     build = work / "libgpod-build"
     (build / "gpod").mkdir(parents=True)

@@ -7,6 +7,7 @@ from pathlib import Path, PureWindowsPath
 import time
 import uuid
 from .ipvf_validate import inspect_file
+from .native_copy import reserve_write_pages
 from .publish import _plain, _hash, _copy_verified, _same_target, _volume_guard, inspect_target, _exclusive, _write_receipt, _write_verified, _finish_backups
 from .video_catalog import encode as _encode_catalog, read_file as _read_catalog_file
 from .host_state import file_stamp
@@ -204,7 +205,7 @@ def _publish(package, candidate, identity, root, number, serial, volume, drive,
                 backups.mkdir(exist_ok=True)
                 backup = backups/(previous['sha256'][:8].upper()+active.suffix.upper())
             _copy_verified(active, backup, previous, root, guard,
-                           destination_root=host_root if backup_on_host else None)
+                           destination_root=host_root if backup_on_host else None, native_identity=identity)
             receipt['backup'] = str(backup)
             if not backup_on_host:
                 recovery_paths.append(backup)
@@ -213,7 +214,7 @@ def _publish(package, candidate, identity, root, number, serial, volume, drive,
             receipt.update(phase='copying-candidate', temporary=str(temporary))
             record()
             _plain(package, Path(package.anchor))
-            _copy_verified(package, temporary, candidate, root, guard)
+            _copy_verified(package, temporary, candidate, root, guard, native_identity=identity)
         receipt['phase'] = 'candidate-verified'
         record()
         _plain(package, Path(package.anchor))
@@ -239,6 +240,7 @@ def _publish(package, candidate, identity, root, number, serial, volume, drive,
         receipt['phase'] = 'reusing-package' if reuse_package else 'replacing-package'
         record()
         if not reuse_package:
+            reserve_write_pages(identity)
             os.replace(temporary, active)
             guard()
             with active.open('rb+') as writer:
@@ -291,6 +293,7 @@ def _publish(package, candidate, identity, root, number, serial, volume, drive,
             record()
         temp_index = metadata/('I'+uuid.uuid4().hex[:7].upper()+'.TMP')
         guard(); _plain(temp_index, root)
+        reserve_write_pages(identity, (len(catalog_bytes)+4095)//4096)
         _write_verified(temp_index, catalog_bytes, 'video catalog readback mismatch')
         guard(); _plain(catalog, root)
         os.replace(temp_index, catalog)

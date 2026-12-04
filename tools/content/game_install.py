@@ -10,6 +10,7 @@ import uuid
 import zlib
 from tools.content import game_package as fmt
 from tools.content.guard import guarded_path, guard_volume
+from tools.content.native_copy import reserve_write_pages
 from tools.content.publish import _exclusive
 from tools.content import media_manager as media
 from tools.studio.storage import record
@@ -95,6 +96,7 @@ def saves(root):
 
 def _stage(data, identity):
     root=Path(identity['root']);directory=root/'.LINNET/GAMES'
+    reserve_write_pages(identity, (len(data)+4095)//4096)
     for _ in range(8):
         temporary=directory/('GT'+uuid.uuid4().hex[:6].upper()+'.TMP');owned=False
         try:
@@ -182,6 +184,7 @@ def install(identity, packages, expected=None):
     if len(desired)>fmt.CATALOGUE_MAX:raise ValueError('Too many installed games')
     identity=media.refresh(identity)
     with _exclusive(identity):
+        reserve_write_pages(identity)
         root=Path(identity['root']);directory=root/'.LINNET/GAMES'
         guarded_path(directory,root);guard_volume(identity);directory.mkdir(exist_ok=True)
         snapshot=inventory(root,identity['target_id'])
@@ -246,6 +249,7 @@ def install(identity, packages, expected=None):
         receipt=json.dumps(dict(format=1,files=owned),sort_keys=True).encode()
         _replace_file(directory/'INSTALL.JSON',receipt,identity)
         for slot,initial in assigned:
+            reserve_write_pages(identity, 2)
             for bank in range(2):
                 path=root/'.LINNET'/f'GMSAVE{bank}.BIN';guard_volume(identity);guarded_path(path,root)
                 with path.open('r+b') as stream:

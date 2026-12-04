@@ -6,12 +6,12 @@
 
 # Linnet OS
 
-Linnet is firmware for iPod Photo / Color, iPod Video, iPod classic, and
-fourth-generation monochrome iPods. The project includes a bootloader, kernel,
+Linnet is firmware for iPod Photo / Color, iPod Video, iPod classic,
+first- and fourth-generation iPod nano, and fourth-generation monochrome iPods. The project includes a bootloader, kernel,
 on-device interface, Windows Media Manager, USB development tools, and a UI
 simulator.
 
-- **Share music with Apple software.** Prepare compatible iTunes-synced music
+- **Share music with Apple software on supported models.** Prepare compatible iTunes-synced music
   for Linnet, and add supported MP3s from `/Music` to the Apple library.
   See [sharing requirements](docs/apple-stock-music.md#supported-boundary).
 - **Preparation on your computer.** Media Manager builds library indexes,
@@ -27,8 +27,13 @@ simulator.
   live diagnostics, remote input, screenshots, and loading test firmware into RAM.
 - **Native UI authoring.** Create screens in TSX, compile them into native
   firmware, and preview them with the desktop simulator.
-- **Startup selection.** Choose Linnet, preserved Apple software, or a compatible
-  installed Rockbox image from the startup menu.
+- **Startup selection.** Models with a startup chooser can boot Linnet, preserved
+  Apple software, or a compatible installed Rockbox image. The Nano 4G boots Linnet only.
+
+https://github.com/user-attachments/assets/817822ca-d996-4715-b997-5a7aa66d4191
+
+[Watch the demo on YouTube](https://youtu.be/mB3y4ezb6fE) ·
+[Watch the tutorial playlist](https://www.youtube.com/playlist?list=PLONMSRcyndkQ).
 
 ## Contents
 
@@ -38,6 +43,7 @@ simulator.
   - [Startup selection](#startup-selection)
   - [Add media](#add-media)
   - [Remove Linnet](#remove-linnet)
+- [Video tutorials](#video-tutorials)
 - [Music playback](#music-playback)
 - [Linnet Media](#linnet-media)
 - [Linnet Link](#linnet-link)
@@ -58,6 +64,8 @@ simulator.
 
 | iPod family | Firmware ZIP prefix | Features |
 | --- | --- | --- |
+| iPod nano (1st generation) | `linnet-nano1g` | Music, photos, prepared IPVF video, Cover Flow, games |
+| iPod nano (4th generation) | Fresh installation pending qualification | Music, photos, prepared IPVF video, Cover Flow, games |
 | Photo / Color | `linnet-photo4g` | Music, photos, prepared IPVF video, Cover Flow, games |
 | Video | `linnet-video5g` | Music, photos, H.264/MPEG-4 video, Cover Flow, games |
 | Classic 6G, 6.5G and 7G | `linnet-classic6g-7g` | Music, photos, native MP4 video, Cover Flow, games |
@@ -68,6 +76,10 @@ configurations, target IDs, and feature limits. Classic requires PATA storage;
 CE-ATA is not supported. See [storage compatibility](docs/storage.md) for disk
 and filesystem requirements.
 
+Nano 4G hardware qualification covers one configuration, the 8 GB A1285 with
+Toshiba NAND. Fresh installation requires per-device verification of retired
+NAND blocks. See the [Nano 4G hardware notes](targets/nano4g-n58s/README.md).
+
 ## Get started
 
 ### Install a packaged build
@@ -76,17 +88,19 @@ and filesystem requirements.
    [Releases](https://github.com/jspann21/linnet/releases), or use the files
    from a local build.
    Choose `-user.zip` for regular use or `-dev.zip` for diagnostics and Linnet Link.
+   For the Nano 4G, see [installation availability](docs/media-manager.md#nano-4g-installation).
 2. Run the installer and open **Linnet** from the Start menu. The optional
    `linnet-media-windows.zip` runs without installation after extraction.
 3. Connect the iPod with USB and choose **Find or switch iPod**. If necessary,
    use the Apple Disk Mode instructions on the **iPod setup** screen.
-4. In **iPod setup**, choose **Choose ZIP…** and select the firmware ZIP without
+4. For a standard firmware package, choose **Choose ZIP…** and select the ZIP without
    extracting it. Media Manager reads its model and build type automatically.
    Choose **Install firmware** and follow the prompts. Initial Classic setup
    includes instructions for entering DFU mode; Media Manager handles the
    subsequent bootloader and OS installation.
 5. A fresh Classic finishes in Linnet Disk Mode: open **Preparation** to add
-   media, then **Eject safely** to start Linnet. For other installation routes,
+   media, then **Eject safely** to start Linnet. On a Nano 4G, **Open Disk Mode**
+   in Media Manager when startup completes. For other installation routes,
    eject safely to start Linnet, then enter **Settings → USB Disk Mode** on the
    iPod and reconnect before preparing media.
 
@@ -102,7 +116,8 @@ for requirements and recovery instructions.
 
 ### Startup selection
 
-Hold **MENU** during startup to open Linnet's boot selection menu. Select
+On the Nano 4G, normal startup opens Linnet. **Remove Linnet** restores Apple
+startup. On models with a boot selection menu, hold **MENU** during startup. Select
 Linnet, Apple iPod software, or a compatible installed Rockbox image from the
 available entries.
 
@@ -120,9 +135,23 @@ files or folders. Choose **Preparation → Prepare selected media**, then
 In Media Manager, open **iPod setup**, find **Remove Linnet**, and choose
 **Remove…**. Removal restores the saved previous startup software and removes
 Linnet's system files, settings, and prepared libraries. Original Music, Photos,
-Videos, and Notes folders are kept. Follow the
+Videos, and Notes folders are kept. A separate iTunes factory restore erases all
+content and settings. Follow the
 [removal instructions](docs/media-manager.md#reinstall-or-remove-linnet)
 for recovery requirements and the Classic's additional steps.
+
+## Video tutorials
+
+[Watch the Linnet tutorial playlist on YouTube](https://www.youtube.com/playlist?list=PLONMSRcyndkQ).
+The videos include chapters so you can jump to the step you need.
+
+- [Install Linnet on iPod Video (5th generation)](https://youtu.be/Q2ji967wQfE)
+- [Install Linnet on iPod Classic (6th and 7th generations)](https://youtu.be/qZHU7uFBDw0)
+- [Install Linnet on iPod Photo / Color](https://youtu.be/5F5ROFw3EO8)
+- [Device not recognized and hardware reports](https://youtu.be/MLHgTmjDeeg)
+- [Developer builds and Linnet Link](https://youtu.be/ck3KvlfObYY)
+- [Complete Media Manager walkthrough](https://youtu.be/tdMr4xLNegE)
+- [Complete iPod guide: every menu, setting and navigation path](https://youtu.be/SdErw4DqLzQ)
 
 ## Music playback
 
@@ -162,7 +191,8 @@ firmware ZIP selected. See the [Media Manager guide](docs/media-manager.md).
 
 Linnet Link is the USB interface for development and trace builds. It supports
 button and wheel input, framebuffer capture, diagnostics, temporary RAM boot,
-and persistent OS updates. User OS builds exclude this development interface.
+and persistent OS updates. Nano 4G User firmware also exposes the native Link
+connection for Media Manager updates, screenshots, and opening Disk Mode.
 
 Link operates while Linnet is running. Media library transfers use Disk Mode;
 firmware replacement stops playback and follows the update procedure. Temporary
@@ -173,7 +203,7 @@ readiness checks, and update behavior.
 
 ## Games
 
-Photo, Video, and Classic support 18 native games: Comet Run, Pulse Path,
+Nano 1G, Nano 4G, Photo, Video, and Classic support 18 native games: Comet Run, Pulse Path,
 Solitaire, Sudoku, Brick, Music Quiz, Vortex, Minesweeper, Falling Blocks,
 Reversi, Snake, Word Search, Scrub, Dial Heist, Mixtape, Signal, Clockwork City,
 and Pocket Pinball.
@@ -300,7 +330,8 @@ simulator run on Windows without WSL.
 .\.venv\Scripts\python.exe linnet build --target photo4g-p98 --profile release --verify
 ```
 
-Use the target ID from the [hardware guide](docs/hardware.md) for other models.
+Use the target ID from the [hardware guide](docs/hardware.md) for source-buildable
+models. Nano 1G uses released firmware ZIPs. Nano 4G uses its [native packages](docs/releases.md#nano-4g-packages).
 Build artifacts are written to a unique
 `out/<profile>/<target>/<kind>/runs/` directory. The command reports their paths;
 building an image does not install it.
@@ -321,7 +352,7 @@ containing both `ffmpeg.exe` and `ffprobe.exe`. Put them on `PATH` or choose
 their folder under **Settings → Advanced preparation → FFmpeg (source builds)**.
 See [audio and video preparation](docs/media-manager.md#audio-and-video-preparation).
 
-To compile during installation, open **iPod setup → Build from source
+For Photo, Video, Classic, or monochrome 4G, open **iPod setup → Build from source
 (advanced)**, enable **Compile firmware on this computer**, and choose User or
 Developer firmware. Developer firmware is bound to the detected iPod. Source
 compilation requires the configured compiler; selecting a prebuilt ZIP uses
@@ -358,7 +389,7 @@ RAM boot, and persistent updates.
 .\.venv\Scripts\python.exe linnet release media --output out/releases/linnet-media-windows.zip --installer-output out/releases/LinnetSetup.exe
 ```
 
-Repeat the bundle commands for the other targets. Packaging verifies the
+Repeat the bundle commands for the other standard source-buildable targets. Packaging verifies the
 firmware images and includes the User or Developer OS, both bootloader
 variants, and prepared game packages where supported. Classic packages also
 include the initial bootloader bootstrap.

@@ -41,7 +41,31 @@ static void ln_player_snapshot(struct ln_player_status *out){out->phase=package_
 #define ln_games_draw builtin_draw
 #define ln_games_audio_stop builtin_audio_stop
 #define ln_games_audio_step builtin_audio_step
+#if LINNET_GAME_PRESENTATION_PORTRAIT240
+/* The built-in collection uses the 320 x 240 artwork and board coordinates.
+ * Render at that size and fit its complete frame inside the portrait canvas. */
+#undef LINNET_UI_WIDTH
+#undef LINNET_UI_HEIGHT
+#define LINNET_UI_WIDTH 320u
+#define LINNET_UI_HEIGHT 240u
+#endif
 #include "services/games/builtin.c"
+#if LINNET_GAME_PRESENTATION_PORTRAIT240
+static void portrait_draw(const struct ln_ui_canvas_context *c){
+    static uint16_t frame[240][320];
+    if(c->w==320&&c->h==240){builtin_draw(c);return;}
+    struct ln_ui_canvas_context logical={&frame[0][0],0,0,320,240,0,0,320,240,c->frame,c->fg,c->bg};
+    builtin_draw(&logical);
+    for(int y=c->clip_y;y<c->clip_y+c->clip_h;++y){
+        int sy=y-70;
+        for(int x=c->clip_x;x<c->clip_x+c->clip_w;++x)
+            c->pixels[y*240+x]=(sy>=0&&sy<180)?frame[sy*4/3][x*4/3]:c->bg;
+    }
+}
+#define PACKAGE_DRAW portrait_draw
+#else
+#define PACKAGE_DRAW builtin_draw
+#endif
 static bool package_start(void){
     uint32_t seed=package_host->time_us();random_state^=seed;if(!random_state)random_state=0x9e3779b9u;
     last_tick=seed;
@@ -57,7 +81,7 @@ static void package_stop(void){
     if(game==MUSIC_QUIZ)package_host->quiz_end();
 }
 static const struct ln_game_module module={LN_GAME_ABI,sizeof module,package_start,builtin_input,
-    builtin_tick,builtin_deadline,builtin_draw,builtin_playing,builtin_revision,package_cue,package_stop};
+    builtin_tick,builtin_deadline,PACKAGE_DRAW,builtin_playing,builtin_revision,package_cue,package_stop};
 #if defined(_WIN32)
 __declspec(dllexport)
 #endif

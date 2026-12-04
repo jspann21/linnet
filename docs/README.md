@@ -28,6 +28,7 @@ areas for broader support.
 | [Linnet Link](device-link.md) | USB diagnostics, input, captures, RAM boot, and persistent updates |
 | [Classic runtime power](classic-power.md) | Clock selection, idle deadlines, peripheral states, and qualification |
 | [Adding an iPod target](../targets/README.md) | Manifests, HAL integration, installation policy, and physical qualification |
+| [Nano 4G](../targets/nano4g-n58s/README.md) | Tested flash configuration, Linnet-only startup, and native storage |
 | [Bootstrap tooling](bootstrap-tooling.md) | PortalPlayer directory installation and Classic NOR recovery |
 | [Local artifacts](local-artifacts.md) | Build outputs and recovery backups |
 | [Builds and releases](releases.md) | GitHub builds, Windows executable, firmware ZIPs, source archives, and publishing |

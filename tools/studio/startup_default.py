@@ -32,13 +32,17 @@ def _decode(root, target_id):
         return 'linnet'
     if path.is_symlink() or path.stat().st_size != 512:
         return 'linnet'
-    data = path.read_bytes()
+    return decode_record(path.read_bytes(), target_id) or 'linnet'
+
+
+def decode_record(data, target_id):
+    """Return the saved choice for a valid record for this target."""
     if (len(data) != 512 or data[:8] != MAGIC or any(data[16:508]) or
             struct.unpack_from('<I', data, 8)[0] != TARGETS[target_id]['image_target'] or
             zlib.crc32(data[:508]) != struct.unpack_from('<I', data, 508)[0]):
-        return 'linnet'
+        return None
     choice = struct.unpack_from('<I', data, 12)[0]
-    return next((name for name, value in CHOICES.items() if value == choice), 'linnet')
+    return next((name for name, value in CHOICES.items() if value == choice), None)
 
 
 def _rockbox_available(root, marker, review):
@@ -75,6 +79,8 @@ def inspect(review):
 
     marker = review.get('recovery') or {}
     identity = review['identity']
+    if identity.get('target_id') == 'nano4g-n58s':
+        return dict(supported=False, choices=['linnet'], default='linnet')
     supported = (review['linnet']['state'] == 'installed' and
                  marker.get('phase') == 'installed' and
                  marker.get('startup_default_format') == 1 and
@@ -127,7 +133,8 @@ def set_default(identity, choice):
         try:
             with temporary.open('xb') as writer:
                 temporary_owned = True
-                writer.write(data)
+                if writer.write(data) != len(data):
+                    raise OSError('Short startup setting write')
                 writer.flush()
                 os.fsync(writer.fileno())
             if temporary.read_bytes() != data:

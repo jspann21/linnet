@@ -54,6 +54,9 @@ MAX_BYTES = 64 * 1024 * 1024
 def create(target, output, jobs=2, build='user'):
     from tools.studio.build import build as build_image
     target = target_id(target)
+    spec = target_spec(target)
+    if not spec.get('build_enabled', True):
+        raise ValueError(spec['bringup_blocker'])
     if build not in ('user', 'dev'):
         raise ValueError('Firmware bundle build must be user or dev')
     profile = 'release' if build == 'user' else 'dev'
@@ -142,7 +145,9 @@ def _read(path):
                     not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,23}', manifest['version'])):
                 raise ValueError('Choose a current Linnet User or Developer firmware ZIP')
             target = manifest.get('target_id')
-            target_spec(target)
+            spec = target_spec(target)
+            if not spec.get('build_enabled', True):
+                raise ValueError(spec['bringup_blocker'])
             game_files={name for name in names if name.startswith('games/')}
             from tools.content.game_package import FILE_PATTERN,CATALOGUE_MAX
             notice_files={'games/LICENSE.txt','games/NOTICE.txt'}

@@ -19,7 +19,7 @@ bool ln_photos_active(void);
 bool ln_photos_pending(void);
 /* Unfinished visible work takes precedence over speculative music metadata. */
 bool ln_photos_busy(void);
-#if !defined(LINNET_PROFILE_RELEASE)
+#if !defined(LINNET_PROFILE_RELEASE) || defined(LINNET_N58_LINK_CANDIDATE)
 void ln_photos_diagnostics(uint32_t out[32]);
 #endif
 uint32_t ln_photos_view(void);

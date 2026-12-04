@@ -95,8 +95,8 @@ Playback Options changes the current playback queue. Sound and Sleep Timer open
 the same controls wherever they are accessed. Menu returns to the menu that
 opened them. The default Settings order is Shuffle, Repeat, Edit Menus, Sound, Display,
 Date & Time, Power, USB Disk Mode, Firmware Info, and About Linnet. iPod Video
-adds Video Settings immediately after Display; Photo and Classic support video
-playback but do not expose this TV-output menu.
+adds Video Settings immediately after Display. Nano 1G, Nano 4G, Photo, and
+Classic play video without this TV-output menu.
 
 ### Sound during playback
 
@@ -120,9 +120,9 @@ pause playback.
 | Targets | Loudness setting | EQ choices | Advanced |
 | --- | --- | --- | --- |
 | iPod Video and Classic | Sound Check: Off / Track / Album | Off, 11 named presets, Custom; five bands at 100 Hz, 250 Hz, 1 kHz, 4 kHz, 8 kHz | Balance, Channels, Crossfeed, Preamp, Dock line out |
-| iPod Photo and 4G monochrome | ReplayGain: Off / Track / Album | Off, Bass Booster, Vocal Booster, Custom; Bass 100 Hz and Treble 8 kHz | Balance, Channels, Crossfeed, Preamp |
+| iPod nano 1G and 4G, Photo, and 4G monochrome | ReplayGain: Off / Track / Album | Off, Bass Booster, Vocal Booster, Custom; Bass 100 Hz and Treble 8 kHz | Balance, Channels, Crossfeed, Preamp |
 
-All four targets include the click controls below.
+Click feedback uses the outputs available on the selected iPod.
 
 Clicker turns feedback on or off while preserving output, pitch and volume.
 Play/Pause and Next/Previous in Now Playing do not produce click feedback.

@@ -1,4 +1,5 @@
 #include "services/music/controller.h"
+#include "hal/api/platform.h"
 #include "services/music/menu.h"
 #include "services/music/player.h"
 #include "services/music/artwork.h"
@@ -291,13 +292,31 @@ bool ln_music_queue_position(uint32_t *position,uint32_t *count){
 }
 uint32_t ln_music_revision(void){return revision+ln_music_history_revision()+ln_collections_revision();}
 static uint32_t sound_view,sound_parent;
-#if defined(LINNET_HARDWARE_CLICKER)
+#if defined(LINNET_CLICK_FEEDBACK)
 #define SOUND_CLICKER true
 #else
 #define SOUND_CLICKER false
 #endif
-uint32_t ln_music_sound_count(void){return ln_sound_menu_count(sound_view,LINNET_EXTENDED_SOUND,SOUND_CLICKER);}
-uint32_t ln_music_sound_action(uint32_t row){return ln_sound_menu_action(sound_view,row,LINNET_EXTENDED_SOUND,SOUND_CLICKER);}
+uint32_t ln_music_sound_count(void){
+    uint32_t count=ln_sound_menu_count(sound_view,LINNET_EXTENDED_SOUND,SOUND_CLICKER);
+#if defined(LINNET_HEADPHONE_CLICKER) && !defined(LINNET_HARDWARE_CLICKER)
+    for(uint32_t row=0;row<count;row++)
+        if(ln_sound_menu_action(sound_view,row,LINNET_EXTENDED_SOUND,SOUND_CLICKER)==LN_SOUND_CLICK_OUTPUT)return count-1u;
+#endif
+    return count;
+}
+uint32_t ln_music_sound_action(uint32_t row){
+#if defined(LINNET_HEADPHONE_CLICKER) && !defined(LINNET_HARDWARE_CLICKER)
+    for(uint32_t raw=0,count=ln_sound_menu_count(sound_view,LINNET_EXTENDED_SOUND,SOUND_CLICKER);raw<count;raw++){
+        uint32_t action=ln_sound_menu_action(sound_view,raw,LINNET_EXTENDED_SOUND,SOUND_CLICKER);
+        if(action==LN_SOUND_CLICK_OUTPUT)continue;
+        if(!row--)return action;
+    }
+    return UINT32_MAX;
+#else
+    return ln_sound_menu_action(sound_view,row,LINNET_EXTENDED_SOUND,SOUND_CLICKER);
+#endif
+}
 const char *ln_music_sound_title(void){return sound_view==LN_SOUND_EQ?"Custom EQ":sound_view==LN_SOUND_ADVANCED?"Advanced Sound":"Sound";}
 bool ln_music_sound_pending(void){return sound_pending||volume_retry_pending||ln_player_sound_pending();}
 const char *ln_music_sound_status(void){return ln_music_sound_pending()?"Applying sound...":"Select: Open / Change";}
@@ -340,8 +359,8 @@ const char *ln_music_sound_label(uint32_t row){
         balance[n++]=(char)('0'+value%10u);balance[n++]='%';balance[n]=0;return balance;
     }
     if(index==4)return modes[profile.mode];
-    if(index==5){uint32_t value=(uint32_t)(-profile.preamp_db_q16)/65536u,n=0;const char *prefix="Preamp: -";
-        while(prefix[n]){preamp[n]=prefix[n];++n;}if(value>=10)preamp[n++]=(char)('0'+value/10u);
+    if(index==5){uint32_t value=(uint32_t)(-profile.preamp_db_q16)/65536u,n=0;const char *prefix="Preamp: ";
+        while(prefix[n]){preamp[n]=prefix[n];++n;}if(value)preamp[n++]='-';if(value>=10)preamp[n++]=(char)('0'+value/10u);
         preamp[n++]=(char)('0'+value%10u);preamp[n++]=' ';preamp[n++]='d';preamp[n++]='B';preamp[n]=0;return preamp;}
 #if LINNET_EXTENDED_SOUND
     if(index==6||index>=8){
@@ -971,13 +990,20 @@ static void music_step(void){
         }else {next_index=resolved;prefetching=ln_music_library_prefetch(resolved);}
     }
     bool collections_write=!audio.playing||audio.queued>=LINNET_AUDIO_RING_FRAMES-2048u;
-#if defined(LINNET_TARGET_VIDEO5G_M25)
+#if defined(LINNET_TARGET_VIDEO5G_M25) || defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE)
     /* Admitted tickets still drain while foreground preparation defers new work. */
     struct ln_player_status collections_player;
     ln_player_snapshot(&collections_player);
     collections_write=collections_write&&!ln_music_loading()&&
         collections_player.phase!=LN_PLAYER_OPEN&&collections_player.phase!=LN_PLAYER_HEADER&&
         collections_player.phase!=LN_PLAYER_PRIME;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    /* Native lease rotation can require a full NAND inventory, longer than
+     * the PCM reserve. Keep edits in RAM until fully stopped; paused playback
+     * must also be able to resume without starting a storage publication. */
+    collections_write=collections_write&&!audio.playing&&
+        (collections_player.phase==LN_PLAYER_IDLE||collections_player.phase==LN_PLAYER_ERROR);
+#endif
 #endif
     ln_collections_step(!audio.playing||audio.queued>=read_runway,collections_write);
     if(!quiz_active&&have_current&&!selecting&&!have_waiting&&ln_collections_writable()&&(!recent_recorded||recent_id!=current.track.id)){ln_collections_played(current.track.id);recent_id=current.track.id;recent_recorded=true;}
@@ -1197,6 +1223,10 @@ static void music_step(void){
             }
         }
     }
+    /* Selection and transport work above can open or stop the player after
+     * the snapshot at the start of this turn. Admit persistence against the
+     * resulting state, so a newly opened track cannot look like idle time. */
+    ln_player_snapshot(&p);ln_audio_snapshot(&audio);
     if(p.phase!=LN_PLAYER_PAUSE)pause_captured=false;
     if(p.phase==LN_PLAYER_PAUSE&&!audio.playing&&!pause_captured){
         remember_position();pause_captured=ln_music_history_ready()||ln_music_history_error()!=0;
@@ -1204,6 +1234,10 @@ static void music_step(void){
     bool changing=ln_music_loading();
     bool stopped=!audio.playing&&(p.phase==LN_PLAYER_PAUSE||p.phase==LN_PLAYER_IDLE||p.phase==LN_PLAYER_ERROR);
     bool may_write=stopped&&!changing;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    bool native_stopped=!audio.playing&&(p.phase==LN_PLAYER_IDLE||p.phase==LN_PLAYER_ERROR);
+    may_write=may_write&&native_stopped;
+#endif
     /* Explicit selection can pass briefly through IDLE. Preserve history
      * loading and an already-started publication, but do not start optional
      * writes ahead of the replacement track's metadata and audio reads. */
@@ -1217,6 +1251,9 @@ static void music_step(void){
         (!changing||!ln_music_history_ready()||ln_music_history_busy());
     bool history_read=stopped||(!audio.playing&&p.phase==LN_PLAYER_PRIME)||urgent||
         (audio.playing&&audio.queued>=read_runway&&!photo_priority);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    history_headroom=history_headroom&&native_stopped&&!changing;
+#endif
 #if LINNET_TARGET_NUMBER==25u && defined(LINNET_COVERFLOW_PACKED)
     bool history_scan=ln_music_browser_history_scan_visible();
     ln_paged_history_scan_policy(history_scan,stopped&&!changing&&!photo_priority);

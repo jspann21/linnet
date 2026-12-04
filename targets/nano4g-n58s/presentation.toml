@@ -1,0 +1,45 @@
+scale_clock = true
+
+[[adjustments]]
+scene = "linnet.system.home"
+kind = 11
+h = 24
+
+[[adjustments]]
+scene = "linnet.system.home"
+kind = 7
+x = 6
+y = 28
+w = 218
+h = 284
+row_height = 28
+
+[[adjustments]]
+scene = "linnet.system.home"
+kind = 9
+x = 230
+y = 28
+w = 6
+h = 284
+
+[[adjustments]]
+scene = "linnet.system.settings"
+kind = 11
+h = 24
+
+[[adjustments]]
+scene = "linnet.system.settings"
+kind = 7
+x = 6
+y = 28
+w = 218
+h = 284
+row_height = 28
+
+[[adjustments]]
+scene = "linnet.system.settings"
+kind = 9
+x = 230
+y = 28
+w = 6
+h = 284

@@ -8,6 +8,11 @@
 #define LINNET_IMAGE_TARGET_PHOTO4G_P98 98u
 #define LINNET_IMAGE_TARGET_IPOD4G_Q21 8u
 #define LINNET_BOOT_STATE_SIZE 32u
+#define LINNET_STARTUP_SETTINGS_SIZE 512u
+enum ln_startup_choice { LN_STARTUP_LINNET=1, LN_STARTUP_ROCKBOX, LN_STARTUP_APPLE };
+#define LN_STARTUP_OPTION(choice) (1u<<((choice)-1u))
+/* Missing, invalid or presently unavailable defaults resolve to Linnet. */
+unsigned ln_boot_startup_default(const uint8_t *bytes,size_t length,uint32_t target,unsigned options);
 #define LINNET_CRASH_MAILBOX_SIZE 144u
 #define LINNET_BOOT_NO_SLOT 255u
 #define LINNET_BOOT_HEALTH_MEMORY 1u
@@ -74,7 +79,8 @@ struct ln_boot_state {
 void ln_boot_state_init(struct ln_boot_state *state, uint8_t confirmed_slot);
 int ln_boot_state_decode(struct ln_boot_state *state, const uint8_t *bytes, size_t length);
 int ln_boot_state_encode(const struct ln_boot_state *state, uint8_t *bytes, size_t length);
-/* Call once after reset, then durably publish the changed state before booting. */
+/* Mutating transitions refuse generation exhaustion without changing state.
+ * Call once after reset, then durably publish the changed state before booting. */
 int ln_boot_after_reset(struct ln_boot_state *state);
 int ln_boot_offer_candidate(struct ln_boot_state *state, uint8_t slot);
 /* valid_slots is the mask of slots which passed image validation this boot. */

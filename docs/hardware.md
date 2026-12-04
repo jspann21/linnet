@@ -7,6 +7,8 @@ the [porting guide](../targets/README.md).
 
 | Device | Target | Storage | RAM | Display |
 | --- | --- | --- | --- | --- |
+| iPod nano (1st generation) A1137 (MA352) | `nano1g-a1137` | Internal flash, 1 GB | 32 MiB | 176 × 132 color |
+| iPod nano (4th generation) A1285 | `nano4g-n58s` | Toshiba internal flash, 8 GB | 32 MiB | 240 × 320 color |
 | iPod Photo / Color A1099 (M9829) | `photo4g-p98` | iFlash, 64 GB | 32 MiB | 220 × 176 color |
 | iPod Video A1136 (MA146) | `video5g-m25` | Toshiba MK3008GAL, 30 GB | 32 MiB | 320 × 240 color |
 | iPod Video A1136 | `video5g-m25` | Hitachi HTC426030G5CE00, 30 GB | 32 MiB | 320 × 240 color |
@@ -25,14 +27,18 @@ Storage capacities describe the tested configurations, not capacity limits.
 
 | Target | Features |
 | --- | --- |
+| [Nano 1G](../targets/nano1g-a1137/target.toml) | Music, photos, prepared IPVF video, Cover Flow, and games |
+| [Nano 4G](../targets/nano4g-n58s/README.md) | Music, photos, prepared IPVF video, Cover Flow, games, and Linnet-only startup |
 | [Photo P98](../targets/photo4g-p98/README.md) | Music, photos, prepared IPVF video, Cover Flow, and games |
 | [Video M25](../targets/video5g-m25/README.md) | Music, photos, native H.264/MPEG-4 video, Cover Flow, and games |
 | [Classic N25](../targets/classic6g-n25/target.toml) | Music, photos, native MP4 video, Cover Flow, games, [runtime power management](classic-power.md), and [headset remote controls](headset-remote.md) on 2008/2009 models |
 | [Monochrome Q21](../targets/ipod4g-q21/target.toml) | Music and the iPod Mono interface; photos, video, Cover Flow, and games are disabled |
 
-All four targets support native Disk Mode, A/B OS updates, and
-[Linnet Link](device-link.md) in development builds. Media Manager handles
-installation; Classic requires guided DFU entry for its initial Boot setup.
+Media Manager handles installation and media preparation for the models listed
+above. Classic uses guided DFU entry for its first installation. Nano 4G uses
+native USB for player updates. Hardware qualification covers a single 8 GB
+A1285 with Toshiba NAND. Fresh installation requires hardware qualification
+of per-device NAND retirement checks. [Nano 4G installation](media-manager.md#nano-4g-installation)
 
 ## Compatibility
 

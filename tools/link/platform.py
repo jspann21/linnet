@@ -60,6 +60,7 @@ def send_input(session, identity, events, timeout=5):
     session.platform_input(generation, [(sequence + index + 1, kind, value)
                                        for index, (kind, value) in enumerate(events)])
     deadline = time.monotonic() + timeout
+    submitted_after_input = None
     while time.monotonic() < deadline:
         platform_raw, ui_raw = session._batch([
             (Command.PLATFORM_STATE, b''), (Command.UI_STATE, b'')])
@@ -67,10 +68,18 @@ def send_input(session, identity, events, timeout=5):
         ui = _ui_state(ui_raw, generation)
         if current['event_drops'] != before['event_drops']:
             raise RuntimeError('Input was accepted but events were dropped; inspect state, do not replay')
-        if (current['events_processed'] == current['events_accepted'] and
-                current['frames_completed'] == current['frames_submitted'] and not ui['dirty'] and
+        if (current['last_injection'] == sequence + len(events) and
+                current['events_processed'] == current['events_accepted'] and
                 (current['events_accepted'] != 0xffffffff or not session.executive_workload()['queued'])):
-            return dict(accepted=True, settled=True, platform=current, ui=ui)
+            settled = current['frames_completed'] == current['frames_submitted'] and not ui['dirty']
+            if settled:
+                return dict(accepted=True, settled=True, platform=current, ui=ui)
+            if submitted_after_input is None:
+                submitted_after_input = current['frames_submitted']
+            # Games keep repainting. A frame submitted after input was processed
+            # and subsequently displayed also confirms presentation.
+            elif 0 < ((current['frames_completed'] - submitted_after_input) & 0xffffffff) < 0x80000000:
+                return dict(accepted=True, settled=False, platform=current, ui=ui)
         time.sleep(.005)
     raise TimeoutError('Input was accepted but presentation did not settle; inspect state, do not replay')
 

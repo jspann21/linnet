@@ -15,6 +15,8 @@ all headers have the same version field or that every reserved field is a versio
 | --- | --- | --- |
 | `LNOS` / `.los` | 128-byte image header followed by an ARM payload; target, profile, entry, length, build identity, and CRCs | [Boot API](../boot/include/linnet_boot.h), [host image inspector](../tools/inspect/image.py) |
 | `BOOT`, `CRSH`, `LNID` | Boot selection, development crash mailbox, and device identity | [Boot API](../boot/include/linnet_boot.h), [host identity](../tools/link/identity.py) |
+| Nano 4G Recovery and Root records | Bind the installed recovery image, map and boot state to the installation | [Recovery image](../targets/nano4g-n58s/bootstrap/recovery_installation.h), [Root codec](../targets/nano4g-n58s/bootstrap/recovery_root.h) |
+| Nano 4G NAND journal | BASE, lease and HEAD records describe the committed media mapping and DATA allocation | [Journal records](../targets/nano4g-n58s/bootstrap/native_wal.h), [allocator state](../targets/nano4g-n58s/bootstrap/native_wal_state.h), [storage notes](../targets/nano4g-n58s/storage.md) |
 | `STAT` | Redundant 512-byte state copies with generation, bounded payload, and CRC | [State store](../services/state/store.c) |
 | `UPDT`, `HAND`, `RLBK` | Persistent image slots, retained handoff, and failed-candidate information | [Update owner](../services/update/update.c) |
 | `SETT`, `THMS` | User settings; version-six THMS shares theme, scores, brightness and menus in the existing A/B theme records | [Display settings](../services/display/settings.c), [shared host preferences](../tools/studio/device_preferences.py), [storage owner](../services/storage/storage.c) |
@@ -25,6 +27,8 @@ all headers have the same version field or that every reserved field is a versio
 State generations order publications; they are not product versions. A valid
 checksum does not make an incompatible layout acceptable. Build identity,
 payload checksum, and full-image hash have distinct meanings.
+Shared `BOOT` transitions refuse exhausted generations without mutation;
+idempotent reset/confirmed-health checks do not increment them.
 
 ## Content and transport
 

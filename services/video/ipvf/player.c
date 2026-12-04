@@ -1,5 +1,5 @@
 #include "boot/include/linnet_bytes.h"
-#if !defined(LINNET_PROFILE_RELEASE)
+#if !defined(LINNET_PROFILE_RELEASE) || defined(LINNET_N58_LINK_CANDIDATE)
 #define LN_VIDEO_RECORD(...) do { __VA_ARGS__; } while (0)
 #else
 #define LN_VIDEO_RECORD(...) ((void)0)
@@ -8,22 +8,34 @@
 #include "services/video/catalog.h"
 #include "services/storage/storage.h"
 #include "hal/api/audio.h"
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+#include "hal/api/display.h"
+#include "kernel/development.h"
+#endif
 #include "hal/api/platform.h"
 #define PIXELS (LINNET_VIDEO_WIDTH*LINNET_VIDEO_HEIGHT)
 #define FRAME_BYTES (PIXELS*2u)
 #define IPVF_PAYLOAD (FRAME_BYTES+4096u)
 #define RECORD LN_STORAGE_MEDIA_MAX_READ
-#define IPVF_LZ_SCRATCH ((uint8_t *)(uintptr_t)LINNET_STAGE_ADDRESS)
-/* Reserved STAGE: LZ scratch, stereo PCM, decoded video, then raw records.
- * The HAL continues to own its existing DMA ring. */
-#define PCM_BASE ((uint32_t *)(uintptr_t)(LINNET_STAGE_ADDRESS+0x00020000u))
+/* A running Nano accepts OS updates into STAGE. Its video queue has a
+ * separate CPU-only reservation for LZ scratch, PCM, frames and input. */
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+#define VIDEO_WORK_BYTES 0x00300000u
+static uint8_t video_work[VIDEO_WORK_BYTES] __attribute__((section(".player_video"),aligned(32)));
+#define VIDEO_WORK_BASE ((uintptr_t)video_work)
+#else
+#define VIDEO_WORK_BYTES LINNET_STAGE_CAPACITY
+#define VIDEO_WORK_BASE ((uintptr_t)LINNET_STAGE_ADDRESS)
+#endif
+#define IPVF_LZ_SCRATCH ((uint8_t *)VIDEO_WORK_BASE)
+#define PCM_BASE ((uint32_t *)(VIDEO_WORK_BASE+0x00020000u))
 #define PCM_FRAMES 262144u
-#define VIDEO_BASE ((uint16_t *)(uintptr_t)(LINNET_STAGE_ADDRESS+0x00120000u))
-#define VIDEO_STAGING_BYTES (LINNET_STAGE_CAPACITY-0x00200000u)
+#define VIDEO_BASE ((uint16_t *)(VIDEO_WORK_BASE+0x00120000u))
+#define VIDEO_STAGING_BYTES (VIDEO_WORK_BYTES-0x00200000u)
 #define FRAME_SLOT_CAPACITY (3u+VIDEO_STAGING_BYTES/FRAME_BYTES)
 #define FRAME_SLOTS (FRAME_SLOT_CAPACITY<96u?FRAME_SLOT_CAPACITY:96u)
 #define VIDEO_PREROLL (FRAME_SLOTS-3u<80u?FRAME_SLOTS-3u:80u)
-#define RAW_BASE ((uint8_t *)(uintptr_t)(LINNET_STAGE_ADDRESS+LINNET_STAGE_CAPACITY-0x000e0000u))
+#define RAW_BASE ((uint8_t *)(VIDEO_WORK_BASE+VIDEO_WORK_BYTES-0x000e0000u))
 #define RAW_CAPACITY 0x000e0000u
 #define RAW_ENTRIES 1024u
 #define NONE 0xffffffffu
@@ -76,6 +88,56 @@ static struct {
 #endif
     bool active,pending,stepping,stopping,ready,started,paused,finish,seeking,offered,completed,temporal,prefetching,startup_preview;
 } v;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+#include "boot/include/linnet_boot.h"
+enum { VT_OFFER,VT_COALESCED,VT_EXPIRED,VT_RESERVE,VT_STEADY_CPU,VT_OTHER_CPU,
+    VT_IO_CPU,VT_IO_MAX,VT_IO_FRAME,VT_IO_FLAGS,VT_DECODE_CPU,VT_DECODE_MAX,
+    VT_CRC_CPU,VT_CRC_MAX,VT_BUSY_GATES,VT_MIN_RESERVE };
+static uint32_t n58_video_time[16],n58_io_started,n58_io_wall_max;
+static uint32_t n58_io_calls,n58_decode_calls,n58_crc_calls;
+enum { VF_START_A,VF_START_H,VF_READS,VF_MIN_H,VF_MIN_A,VF_FIRST_EXPIRED,VF_LAST_EXPIRED,
+    VF_FIRST_RESERVE,VF_LAST_RESERVE,VF_START_TARGET };
+static uint32_t n58_video_flow[10];
+static uint32_t n58_turn[10],n58_turn_epoch;
+static bool n58_producer_preferred;
+static void turn_count(unsigned n){if(n58_turn[n]!=UINT32_MAX)n58_turn[n]++;}
+void ln_n58_video_turn_timing(uint8_t out[64],uint32_t generation){
+    if(!out)return;
+    const uint8_t magic[8]={'L','N','N','4','V','P','T','1'};
+    for(unsigned n=0;n<8;n++)out[n]=magic[n];
+    ln_write_le32(out+8,1);ln_write_le32(out+12,generation);ln_write_le32(out+16,v.identity);
+    for(unsigned n=0;n<10;n++)ln_write_le32(out+20+4*n,n58_turn[n]);
+    ln_write_le32(out+60,ln_crc32(out,60));
+}
+static void video_time_add(unsigned field,uint32_t value){
+    uint32_t old=n58_video_time[field];
+    n58_video_time[field]=value>UINT32_MAX-old?UINT32_MAX:old+value;
+}
+static void video_time_max(unsigned field,uint32_t value){
+    if(value>n58_video_time[field])n58_video_time[field]=value;
+}
+/* Read-only CPU counters. They never inspect media or grant a write window. */
+void ln_n58_video_timing(uint8_t out[128],uint32_t boot){
+    if(!out)return;
+    for(unsigned n=0;n<128;n++)out[n]=0;
+    const uint32_t header[]={0x3156344eu,128u,1u,boot,v.identity,v.count,v.next,v.front_frame,
+        (v.active?1u:0u)|(v.pending?2u:0u)|(v.paused?4u:0u)|(v.started?8u:0u)|
+        (v.finish?16u:0u)|(v.offered?32u:0u),v.prepared,v.presented};
+    for(unsigned n=0;n<11;n++)ln_write_le32(out+4*n,header[n]);
+    for(unsigned n=0;n<16;n++)ln_write_le32(out+44+4*n,n58_video_time[n]);
+    ln_write_le32(out+108,n58_io_wall_max);ln_write_le32(out+112,n58_io_calls);
+    ln_write_le32(out+116,n58_decode_calls);ln_write_le32(out+120,n58_crc_calls);
+    ln_write_le32(out+124,ln_crc32(out,124));
+}
+void ln_n58_video_flow_timing(uint8_t out[64],uint32_t usb_generation){
+    if(!out)return;
+    const uint8_t magic[8]={'L','N','N','4','V','F','L','1'};
+    for(unsigned n=0;n<8;n++)out[n]=magic[n];
+    ln_write_le32(out+8,1);ln_write_le32(out+12,usb_generation);ln_write_le32(out+16,v.identity);
+    for(unsigned n=0;n<10;n++)ln_write_le32(out+20+4*n,n58_video_flow[n]);
+    ln_write_le32(out+60,ln_crc32(out,60));
+}
+#endif
 static bool video_headphone_known,video_headphones;
 static uint32_t saved_resume[2];
 #if !defined(LINNET_PROFILE_RELEASE)
@@ -152,19 +214,40 @@ static inline __attribute__((always_inline)) int16_t ima_nibble(uint32_t code,in
 static void fail(uint32_t e){v.error=e;v.stopping=true;++v.epoch;++v.revision;}
 static uint32_t generation(void){if(++v.generation>=0x78000000u)v.generation=0x71000001u;return v.generation;}
 static int io(uint32_t at,void*buf,uint32_t n,bool open){
-    if(!v.pending){int r=open?ln_storage_media_open(v.path,generation()):ln_storage_media_read(&v.file,at,buf,n,generation());if(r<=0)return r;v.pending=true;v.requested=n;LN_VIDEO_RECORD(v.io_started=ln_time_us());return 0;}
+    if(!v.pending){int r=open?ln_storage_media_open(v.path,generation()):ln_storage_media_read(&v.file,at,buf,n,generation());if(r<=0)return r;v.pending=true;v.requested=n;LN_VIDEO_RECORD(v.io_started=ln_time_us());
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+        n58_io_started=ln_time_us();
+#endif
+        return 0;}
     uint32_t got=0,started=ln_time_us();int r=0;
     /* FAT advances one small state/sector per poll, including cache hits.
      * Drain a bounded burst locally rather than paying a complete executive
      * round for every memory-only transition. Read polls use the video-owned
      * storage service; open polls retain the ordinary callback path. */
-    for(uint32_t polls=0;polls<(open?64u:256u);polls++){
+    uint32_t poll_limit=open?64u:256u,budget=open?250u:4000u;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    /* A pending panel keeps a short progress budget. Several cheap FAT/cache
+     * transitions may fit; a physical read slice is still retired under the
+     * same current-Root READ owner before another poll can be considered. */
+    if(ln_display_busy()){poll_limit=open?1u:4u;budget=open?250u:1000u;}
+#endif
+    for(uint32_t polls=0;polls<poll_limit;polls++){
         r=open?ln_storage_media_poll(v.generation,&v.file,&got):
             ln_storage_media_poll_video(v.generation,0,&got);
-        if(r||v.working!=v.epoch||ln_time_us()-started>=(open?250u:4000u))break;
+        if(r||v.working!=v.epoch||ln_time_us()-started>=budget)break;
     }
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    uint32_t cpu_us=ln_time_us()-started;
+    video_time_add(VT_IO_CPU,cpu_us);video_time_max(VT_IO_MAX,cpu_us);
+    if(n58_io_calls!=UINT32_MAX)n58_io_calls++;
+#endif
     if(!r)return 0;v.pending=false;
     if(v.working!=v.epoch)return 0;if(r!=1||(!open&&got!=v.requested))return -1;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    uint32_t wall=ln_time_us()-n58_io_started;
+    if(wall>n58_io_wall_max){n58_io_wall_max=wall;n58_video_time[VT_IO_FRAME]=v.next;
+        n58_video_time[VT_IO_FLAGS]=(open?1u:0u)|(!v.started?2u:0u)|(v.startup_preview?4u:0u)|(v.prefetching?8u:0u);}
+#endif
     LN_VIDEO_RECORD(uint32_t elapsed=ln_time_us()-v.io_started;if(elapsed>v.max_io)v.max_io=elapsed;
         if(!open){++v.reads;v.read_bytes+=got;if(v.phase==READ)v.read_time+=elapsed;});return 1;
 }
@@ -258,13 +341,65 @@ static uint32_t free_slot(void){
     for(uint32_t s=0;s<FRAME_SLOTS;++s)if(!(used[s>>5]&(1u<<(s&31u))))return s;
     return NONE;
 }
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+static uint32_t video_future_samples(const struct ln_audio_status *a){
+    if(!v.qcount)return 0;
+    uint32_t tail=(v.qhead+v.qcount-1u)%FRAME_SLOTS;
+    uint32_t end=frame_sample(v.queue_frame[tail]+1u),clock=v.origin+a->consumed;
+    return end>clock?end-clock:0;
+}
+bool ln_video_producer_turn(void){
+    if(!v.active||!v.started||v.paused||v.stopping||v.seeking||v.finish||
+       v.working!=v.epoch||v.next>=v.count||!v.rate||!v.fps_num||!v.fps_den){
+        n58_producer_preferred=false;n58_turn_epoch=0;return false;
+    }
+    if(n58_turn_epoch!=v.epoch){
+        /* Compute once per stream/seek epoch, not on every foreground turn.
+         * At low FPS the protection horizon remains at most a quarter second. */
+        uint32_t period=(uint32_t)divide64((uint64_t)v.rate*v.fps_den+v.fps_num-1u,v.fps_num);
+        uint32_t cap=(v.rate+3u)/4u,low=2u*period,high=3u*period;
+        n58_turn[5]=low<cap?low:cap;n58_turn[6]=high<cap?high:cap;
+        n58_turn_epoch=v.epoch;n58_producer_preferred=false;
+    }
+    struct ln_audio_status a;ln_audio_snapshot(&a);
+    uint32_t horizon=video_future_samples(&a);
+    if(horizon<n58_turn[4])n58_turn[4]=horizon;
+    if(!n58_producer_preferred&&horizon<n58_turn[5]){n58_producer_preferred=true;turn_count(2);}
+    else if(n58_producer_preferred&&horizon>=n58_turn[6]){n58_producer_preferred=false;turn_count(3);}
+    turn_count(n58_producer_preferred?0u:1u);
+    n58_turn[7]=horizon;n58_turn[8]=v.epoch;n58_turn[9]=n58_producer_preferred?1u:0u;
+    return n58_producer_preferred;
+}
+static bool n58_forward_read(const struct ln_audio_status *a){
+    if(!v.started||v.paused)return true;
+    uint32_t reserve=a->queued+staged_pcm();
+    if(v.next>=v.prefetched_frames||reserve<v.rate||v.qcount>=FRAME_SLOTS-1u||free_slot()==NONE)return true;
+    uint32_t horizon=video_future_samples(a),margin=reserve-v.rate,half=(v.rate+1u)/2u;
+    if(margin>half)margin=half;
+    if(!horizon||horizon<margin)return false;
+    if(n58_video_flow[VF_READS]!=UINT32_MAX)n58_video_flow[VF_READS]++;
+    if(horizon<n58_video_flow[VF_MIN_H])n58_video_flow[VF_MIN_H]=horizon;
+    if(reserve<n58_video_flow[VF_MIN_A])n58_video_flow[VF_MIN_A]=reserve;
+    return true;
+}
+#endif
 static void present(struct ln_audio_status*a){
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    /* An active scanout owns its immutable snapshot. Leave due frames in
+     * their queue until the renderer can accept one; pinning an offer here
+     * would park PCM/record production behind the preceding panel frame.
+     * Preview, seek startup and settled pause retain their existing route. */
+    if(v.started&&!v.paused&&ln_display_busy()){video_time_add(VT_BUSY_GATES,1);return;}
+#endif
     uint32_t clock=v.origin+a->consumed;
     if(v.qcount&&!v.offered){
         /* Decode every dependency, but present only the newest due frame. */
         while(v.started&&v.qcount>1u){uint32_t next=(v.qhead+1u)%FRAME_SLOTS;
             if(frame_sample(v.queue_frame[next])>clock)break;
             v.qhead=next;--v.qcount;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+            video_time_add(VT_COALESCED,1);
+#endif
 #if !defined(LINNET_PROFILE_RELEASE)
             ++v.dropped_frames;
 #endif
@@ -283,15 +418,30 @@ static void present(struct ln_audio_status*a){
              * retain alternate display frames; at critical reserve prioritize
              * the producer until it has at least a quarter of a second queued.
              * The decoder's previous-frame ownership is independent of display. */
-            uint32_t reserve=a->queued+staged_pcm();
+            uint32_t reserve=a->queued+staged_pcm(),render_reserve=v.rate;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+            /* Bounded native LCD turns retain a half-second render margin.
+             * Mandatory refill below one second and the critical quarter-
+             * second producer priority remain independent of this policy. */
+            render_reserve=(v.rate+1u)/2u;
+#endif
             bool expired=v.started&&clock>=frame_sample(frame+1u);
-            if(expired||(v.started&&!v.paused&&!v.finish&&reserve<v.rate&&
+            if(expired||(v.started&&!v.paused&&!v.finish&&reserve<render_reserve&&
                ((frame&1u)||reserve<v.rate/4u))){
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+                video_time_add(expired?VT_EXPIRED:VT_RESERVE,1);
+                unsigned first=expired?VF_FIRST_EXPIRED:VF_FIRST_RESERVE,last=expired?VF_LAST_EXPIRED:VF_LAST_RESERVE;
+                if(n58_video_flow[first]==UINT32_MAX)n58_video_flow[first]=frame;
+                n58_video_flow[last]=frame;
+#endif
 #if !defined(LINNET_PROFILE_RELEASE)
                 ++v.dropped_frames;
 #endif
                 return;
             }
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+            video_time_add(VT_OFFER,1);
+#endif
             v.offered=true;++v.revision;
         }
     }
@@ -516,8 +666,23 @@ static int decode_ipvf(void){
 }
 /* Frame/record buffers are overwritten before use; reset only ownership and
  * stream state when switching videos. Index-page ownership is invalidated below. */
-void ln_video_init(void){clear(&v,sizeof v);v.generation=0x71000000u;v.front=v.previous=v.building=v.index_page_at=NONE;LN_VIDEO_RECORD(v.min_audio=NONE);v.preroll=2u;}
+void ln_video_init(void){clear(&v,sizeof v);v.generation=0x71000000u;v.front=v.previous=v.building=v.index_page_at=NONE;LN_VIDEO_RECORD(v.min_audio=NONE);v.preroll=2u;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    for(unsigned n=0;n<10;n++)n58_turn[n]=0;
+    n58_turn[4]=UINT32_MAX;n58_turn_epoch=0;n58_producer_preferred=false;
+    for(unsigned n=0;n<16;n++)n58_video_time[n]=0;
+    n58_video_time[VT_MIN_RESERVE]=UINT32_MAX;
+    for(unsigned n=0;n<10;n++)n58_video_flow[n]=0;
+    n58_video_flow[VF_MIN_H]=n58_video_flow[VF_MIN_A]=UINT32_MAX;
+    n58_video_flow[VF_FIRST_EXPIRED]=n58_video_flow[VF_LAST_EXPIRED]=UINT32_MAX;
+    n58_video_flow[VF_FIRST_RESERVE]=n58_video_flow[VF_LAST_RESERVE]=UINT32_MAX;
+    n58_io_started=n58_io_wall_max=n58_io_calls=n58_decode_calls=n58_crc_calls=0;
+#endif
+}
 bool ln_video_open(const char*path){
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    if(ln_development_stage_busy())return false;
+#endif
     if(v.active||v.pending||ln_video_catalog_pending()||!path||path[0]!='/')return false;uint32_t n=0;while(path[n]&&n<255)n++;if(!n||n==255)return false;
     uint32_t gen=v.generation,revision=v.revision;ln_video_init();v.generation=gen;v.revision=revision+1;copy(v.path,path,n+1);
 #if !defined(LINNET_PROFILE_RELEASE)
@@ -586,16 +751,31 @@ static void step(void){
     pump_ipvf_pcm();
     struct ln_audio_status a;ln_audio_snapshot(&a);
     if(v.started){v.resume_frame=sample_frame(v.origin+a.consumed);if(v.resume_frame>=v.count)v.resume_frame=v.count-1;LN_VIDEO_RECORD(v.audio_gaps=a.underruns;v.audio_silence=a.silence_frames;v.audio_fault=a.fault;if(a.queued<v.min_audio)v.min_audio=a.queued);if(a.fault){fail(13);return;}}
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    if(v.started&&!v.paused&&!v.finish&&a.playing){uint32_t reserve=a.queued+staged_pcm();
+        if(reserve<n58_video_time[VT_MIN_RESERVE])n58_video_time[VT_MIN_RESERVE]=reserve;}
+#endif
     present(&a);
     /* Hand a due frame to the renderer before starting another read/decode. */
     if(v.offered)return;
     /* High-rate dense records can fill both queues before one second of PCM. */
     if(v.ready&&!v.started&&!v.paused&&v.front!=NONE&&a.queued&&
-       (a.queued+staged_pcm()>=v.rate||v.prefetched_frames==v.count||
+       (a.queued+staged_pcm()>=
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+        2u*v.rate
+#else
+        v.rate
+#endif
+        ||v.prefetched_frames==v.count||
         (v.phase==INDEX&&!v.prefetching&&!v.raw_view&&!v.raw_write&&
          (v.qcount>=FRAME_SLOTS-1u||free_slot()==NONE)&&!raw_room(v.audio_sectors*512u)))&&
        ((v.qcount+1u)>=v.preroll||(!v.prefetching&&v.next==v.count))){
-        if(!ln_audio_start()){fail(13);return;}v.started=true;++v.revision;
+        if(!ln_audio_start()){fail(13);return;}
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+        n58_video_flow[VF_START_A]=a.queued+staged_pcm();
+        n58_video_flow[VF_START_H]=video_future_samples(&a);n58_video_flow[VF_START_TARGET]=2u*v.rate;
+#endif
+        v.started=true;++v.revision;
 #if !defined(LINNET_PROFILE_RELEASE)
         if(!v.measurement_started){v.measurement_started=ln_time_us();v.start_ready=v.qcount+1u;}
         v.min_ready=v.qcount;v.last_present_us=0;
@@ -653,7 +833,13 @@ static void step(void){
          * ahead of the decoded video queue during expensive scenes. */
         if(!v.startup_preview&&!v.prefetching&&!v.audio_yield&&v.prefetched_frames<v.count&&
            (!v.submitted||a.queued+staged_pcm()<4u*v.rate||v.next>=v.prefetched_frames)&&
-           raw_room(v.audio_sectors*512u)){
+           raw_room(v.audio_sectors*512u)
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+           /* Keep future decoded video covering the usable audio margin
+            * before an optional forward read owns this shared phase machine. */
+           &&n58_forward_read(&a)
+#endif
+           ){
             v.video_next=v.next;v.video_offset=v.offset;v.video_bytes_saved=v.bytes;
             v.next=v.prefetched_frames;v.offset=v.audio_offset;v.bytes=v.audio_sectors*512u;v.prefetching=true;
         }
@@ -668,15 +854,27 @@ static void step(void){
             if(!raw_load()){fail(8);return;}v.at=0;v.phase=CRC;return;
         }uint32_t n=v.bytes-v.at;r=io(v.offset+v.at,b+v.at,n,false);if(r<0){fail(8);return;}if(!r)return;v.at+=n;if(v.at==v.bytes){LN_VIDEO_RECORD(if(v.read_time>v.max_read_time)v.max_read_time=v.read_time);v.at=0;v.phase=CRC;}return;}
     case CRC:{
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+        uint32_t began=ln_time_us();bool valid=ipvf_record_header();uint32_t elapsed=ln_time_us()-began;
+        video_time_add(VT_CRC_CPU,elapsed);video_time_max(VT_CRC_MAX,elapsed);if(n58_crc_calls!=UINT32_MAX)n58_crc_calls++;
+        if(!valid){fail(9);return;}
+#else
         if(!ipvf_record_header()){fail(9);return;}
+#endif
         /* The preview already decoded frame zero. The audio pass still
          * reads and validates its record, but never enqueue it twice. */
         if(!v.prefetching&&!v.startup_preview&&!v.seeking&&v.next==0u&&v.front!=NONE&&v.front_frame==0u){
             v.previous=v.front;v.offset+=v.bytes;v.bytes=v.next_sectors*512u;++v.next;v.building=NONE;v.phase=INDEX;return;
         }
         if(v.prefetching){if(!raw_room(v.bytes)){fail(8);return;}raw_store();v.at=0;v.phase=PCM;}else v.phase=DECODE;return;}
-    case DECODE:
-        r=decode_ipvf();if(r<0){fail(11);return;}if(r==1){v.at=0;v.phase=FRAME_READY;}return;
+    case DECODE:{
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+        uint32_t began=ln_time_us();r=decode_ipvf();uint32_t elapsed=ln_time_us()-began;
+        video_time_add(VT_DECODE_CPU,elapsed);video_time_max(VT_DECODE_MAX,elapsed);if(n58_decode_calls!=UINT32_MAX)n58_decode_calls++;
+#else
+        r=decode_ipvf();
+#endif
+        if(r<0){fail(11);return;}if(r==1){v.at=0;v.phase=FRAME_READY;}return;}
     case FRAME_READY:{
         v.previous=v.building;LN_VIDEO_RECORD(++v.prepared);
         LN_VIDEO_RECORD(uint32_t elapsed=ln_time_us()-v.prepare_start;if(elapsed>v.max_prepare)v.max_prepare=elapsed);
@@ -710,7 +908,16 @@ static void step(void){
 }
 void ln_video_step(void){
     ln_video_catalog_step(v.active||v.pending);
-    if(v.stepping)return;v.stepping=true;uint32_t step_started=ln_time_us();
+    if(v.stepping)return;v.stepping=true;uint32_t step_started=ln_time_us(),step_budget=4000u;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    /* Batch cheap producer transitions while a panel frame is pending.
+     * Return after the existing bounded slice crosses a 1 ms budget; do not
+     * park every fast decode/cursor transition behind another display turn. */
+    const bool scanout_pending=ln_display_busy();
+    if(scanout_pending)step_budget=1000u;
+    const bool timing_active=v.active||v.pending;
+    const bool timing_steady=v.started&&!v.paused&&!v.finish;
+#endif
     for(uint32_t slices=0;slices<64u;slices++){
         uint32_t phase=v.phase,at=v.at,next=v.next,revision=v.revision,epoch=v.epoch;
         uint32_t decode_at=v.decode_at,decode_pixel=v.decode_pixel,tile_count=v.tile_count;
@@ -725,13 +932,16 @@ void ln_video_step(void){
         if(phase==DECODE&&v.source_type<7u){v.type_us[v.source_type]+=elapsed;++v.type_calls[v.source_type];}
         if(stage!=NONE){v.cpu[stage]+=elapsed;if(v.cpu[stage]>v.max_cpu[stage])v.max_cpu[stage]=v.cpu[stage];}
 #endif
-        if(!v.active||v.pending||v.offered||ln_time_us()-step_started>=4000u)break;
+        if(!v.active||v.pending||v.offered||ln_time_us()-step_started>=step_budget)break;
         /* Decode slices advance decoder cursors without changing at.
          * They are finite progress and may use the remaining step budget. */
         if(phase==v.phase&&at==v.at&&next==v.next&&revision==v.revision&&epoch==v.epoch&&
            decode_at==v.decode_at&&decode_pixel==v.decode_pixel&&tile_count==v.tile_count)break;
     }
     LN_VIDEO_RECORD(uint32_t elapsed=ln_time_us()-step_started;if(elapsed>v.max_step)v.max_step=elapsed);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    if(timing_active)video_time_add(timing_steady?VT_STEADY_CPU:VT_OTHER_CPU,ln_time_us()-step_started);
+#endif
     v.stepping=false;
 }
 uint32_t ln_video_progress(void){if(v.completed)return 1000;if(!v.count||!v.fps)return 0;return v.resume_frame*1000u/v.count;}
@@ -750,8 +960,8 @@ void ln_video_presented(void){
     if(!v.presented)v.first_present_us=ln_time_us()-v.measurement_opened;
 #endif
     v.offered=false;
+    LN_VIDEO_RECORD(++v.presented);
 #if !defined(LINNET_PROFILE_RELEASE)
-    ++v.presented;
     if(v.started){struct ln_audio_status a;ln_audio_snapshot(&a);uint32_t clock=v.origin+a.consumed,sample=frame_sample(v.front_frame);
         if(clock>sample){uint32_t late=clock-sample;++v.late;
 #if !defined(LINNET_PROFILE_RELEASE)
@@ -788,7 +998,7 @@ uint32_t ln_video_deadline(uint32_t now){
 }
 /* submitted is decoded audio admitted to software staging for IPVF;
  * the audio HAL diagnostics retain the count actually admitted to DMA. */
-#if !defined(LINNET_PROFILE_RELEASE)
+#if !defined(LINNET_PROFILE_RELEASE) || defined(LINNET_N58_LINK_CANDIDATE)
 void ln_video_diagnostics(uint32_t out[32]){uint32_t a[32]={0x53444956u,0,v.phase,v.error,v.active,v.pending,v.paused,v.next,v.count,v.front==NONE?NONE:v.front_frame,v.reads,v.read_bytes,v.prepared,v.presented,v.late,v.max_late,v.max_prepare,v.qcount,v.max_queue,v.audio_gaps,v.audio_silence,v.audio_fault,v.submitted,v.revision,v.max_io,v.max_read_time,v.max_cpu[0],v.max_cpu[1],v.max_cpu[2],v.max_cpu[3],v.max_step,v.min_audio};for(uint32_t i=0;i<32;i++)out[i]=a[i];}
 
 #endif

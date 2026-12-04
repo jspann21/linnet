@@ -661,7 +661,8 @@ def compile_files(root, package, cache, *, width=0, height=0, text_columns=24, t
 
 def publish_files(package, candidate, *, disk_number, expected_disk_serial,
                   expected_volume_serial, expected_drive=None):
-    from .publish import (inspect_target, _exclusive, _volume_guard, _copy_verified,
+    from .native_copy import verified_copies
+    from .publish import (inspect_target, _exclusive, _volume_guard,
                           _publish_library, _same_target, _write_receipt)
     package = Path(package).resolve(strict=True)
     if package.stat().st_size != candidate['bytes'] or _hash(package) != candidate['sha256']:
@@ -699,13 +700,14 @@ def publish_files(package, candidate, *, disk_number, expected_disk_serial,
             needed += 1024 * 1024
         if needed > identity['free_bytes']:
             raise ValueError('Not enough space for Files previews and index; previous index retained')
-        for item in candidate['previews']:
-            guard()
-            destination = root / item['path']
-            _plain(destination, root)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            _plain(destination, root)
-            added += _copy_verified(Path(item['source']), destination, item, root, guard)
+        with verified_copies(identity, root, guard) as copy:
+            for item in candidate['previews']:
+                guard()
+                destination = root / item['path']
+                _plain(destination, root)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                _plain(destination, root)
+                added += copy(Path(item['source']), destination, item)
         if unchanged:
             guard()
             _plain(package, Path(package.anchor))

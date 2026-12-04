@@ -22,8 +22,8 @@ enum ln_calendar_result { LN_CALENDAR_INVALID=0, LN_CALENDAR_UNAVAILABLE,
  * storage work. Never call from IRQ, rendering, startup or periodic power poll.
  * Set derives weekday. UNAVAILABLE means no write; UNKNOWN may be partial.
  * Calendar writes are not hardware-atomic. PENDING requires foreground polling;
- * each phase is bounded to 150ms plus one bus transaction. The 1 Hz RTC latch
- * is awaited asynchronously, including during rollback. */
+ * each poll performs at most one bounded bus transaction. Target-specific
+ * quiet and publication waits are asynchronous, including during rollback. */
 enum ln_calendar_read_result { LN_CALENDAR_READ_UNAVAILABLE=0,
     LN_CALENDAR_READ_INVALID, LN_CALENDAR_READ_VALID };
 enum ln_calendar_read_result ln_power_calendar_read_status(struct ln_calendar *out);

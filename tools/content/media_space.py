@@ -40,7 +40,7 @@ def preparation_space(identity, copies, jobs, selected, cache, *, photo_dimensio
     cache = Path(cache)
     inventory = (current_inventory if current_inventory is not None else
                  scan(root, tuple(k for k in selected if k != 'Videos'), skipped=skipped,
-                      checkpoint=check))
+                      target_id=identity['target_id'], checkpoint=check))
     counts = {kind: inventory.get(kind, {}).get('count', 0) for kind in KINDS}
     for copy in copies:
         check()
@@ -253,7 +253,7 @@ def reconciliation_actions(identity, selected, copies, *, replacements=(),
             state = _optional_state(cache_root(identity) / 'state.json')
             skipped = {kind: _skipped_paths(state, kind) for kind in KINDS}
         inventory = scan(root, tuple(k for k in selected if k != 'Videos'), skipped=skipped,
-                         checkpoint=checkpoint)
+                         target_id=identity['target_id'], checkpoint=checkpoint)
     else:
         inventory = current_inventory
     for kind, name in (('Music', '.LINNET/LIBRARY.PDB'),

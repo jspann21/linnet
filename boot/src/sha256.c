@@ -89,6 +89,14 @@ void ln_sha256_update(struct ln_sha256 *s,const uint8_t *bytes,size_t size) {
         if(s->used==64u){compress(s,s->block);s->used=0;}
     }
 }
+void ln_sha256_update_progress(struct ln_sha256 *s,const uint8_t *bytes,size_t size,
+    void (*progress)(void *),void *context){
+    if(!progress){ln_sha256_update(s,bytes,size);return;}
+    while(size){
+        size_t n=size>4096u?4096u:size;
+        ln_sha256_update(s,bytes,n);bytes+=n;size-=n;progress(context);
+    }
+}
 void ln_sha256_finish(struct ln_sha256 *s,uint8_t digest[32]) {
     uint64_t bits=s->bytes*8u;
     s->block[s->used++]=0x80;

@@ -23,10 +23,11 @@ from contextlib import closing
 from fractions import Fraction
 from types import SimpleNamespace
 
+from tools.studio.targets import TARGETS
 from . import media_manager as media
 from .apple_process import checkpoint as _checkpoint, run as _run_process
 from .host_state import cache_root, cache_data_directory, file_stamp, save_json
-from .inventory import file_records
+from .inventory import allows_apple_media, file_records
 from .music import _device_media_path
 from .guard import guarded_path as _plain, guard_volume as _volume_guard, hash_file as _hash
 from .publish import _exclusive
@@ -34,12 +35,9 @@ from .publish import _exclusive
 
 # These are libgpod format profiles, not a list of approved physical devices.
 # All variants within each supported family share these database formats.
-DEVICE_PROFILES = {
-    'ipod4g-q21': ('M9282', ('Music',)),
-    'photo4g-p98': ('M9585', ('Music', 'Photos')),
-    'video5g-m25': ('MA146', ('Music', 'Photos', 'Videos')),
-    'classic6g-n25': ('MB147', ('Music', 'Photos', 'Videos')),
-}
+DEVICE_PROFILES = {name: (spec['retail']['apple_library_model'], tuple(spec['retail']['apple_library_folders']))
+                   for name, spec in TARGETS.items()
+                   if allows_apple_media(name)}
 ROOTS = ('Music', 'Photos', 'Videos', 'Notes')
 SELECTABLE_ROOTS = ROOTS[:3]
 APPLE_MUSIC_PREFIX = ':iPod_Control:Music:..:..:Music:'
@@ -390,6 +388,9 @@ def _video_probe(path, ffprobe, *, target_id='video5g-m25', cancelled=lambda: Fa
 
 def inspect(identity, *, records_by_kind=None, retail_tracks=None):
     """Return folder choices and readiness without writing the device."""
+    if not allows_apple_media(identity.get('target_id')):
+        return dict(supported=False, folders=[], selected=[], details=[], status='',
+                    eligibility=_eligibility(identity))
     root = Path(identity['root']).resolve(strict=True)
     allowed = selectable_roots(identity)
     folder_kinds = (*allowed, 'Notes')

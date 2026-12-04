@@ -1,5 +1,8 @@
 #include "boot/include/linnet_bytes.h"
 #include "photos.h"
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+#include "kernel/development.h"
+#endif
 #include "pimg.h"
 #include "jpeg.h"
 #include "services/storage/storage.h"
@@ -90,7 +93,7 @@ static bool background_disk_prefetch_ready(void){
 }
 bool ln_photos_file_mode(void){return file_mode;}
 
-#if !defined(LINNET_PROFILE_RELEASE)
+#if !defined(LINNET_PROFILE_RELEASE) || defined(LINNET_N58_LINK_CANDIDATE)
 static struct {uint32_t view_started,frame_ready,io_started,max_open_us,max_read_us,render_us,jpeg_us;} timing;
 #define PHOTO_DIAG(code) do {code;} while(0)
 #define PHOTO_START() uint32_t started=ln_time_us()
@@ -409,9 +412,16 @@ void ln_photos_prepare(bool eligible){
     if(p.prepared)return;p.prepared=true;
     if(!p.active&&!file_mode&&!p.ready&&!p.error)p.prefetching=true;
 }
-void ln_photos_open(void){if(!p.active){bool joining=p.prefetching;p.prefetching=false;if(file_mode){file_mode=false;p.ready=p.jpeg_mode=p.frame_valid=p.view_loaded=p.redraw=false;
+void ln_photos_open(void){
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    if(ln_development_stage_busy())return;
+#endif
+    if(!p.active){bool joining=p.prefetching;p.prefetching=false;if(file_mode){file_mode=false;p.ready=p.jpeg_mode=p.frame_valid=p.view_loaded=p.redraw=false;
     p.view=LN_PHOTOS_LIST;p.window_first=p.photo_index=0;}p.active=true;p.error=0;if(joining)++p.revision;else change();++p.navigation;}}
 static bool begin_file(const struct ln_fat32_file*file,uint32_t offset,uint32_t bytes,const char*title){
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    if(ln_development_stage_busy())return false;
+#endif
     if(p.pending||!file||!bytes||bytes>sizeof photo_buffers.pixels.jpeg||(file->attributes&24u)||offset>file->size||bytes>file->size-offset)return false;
     p.prefetching=p.prefetch_job=false;p.ready=p.metadata_valid=false;p.active=p.jpeg_mode=file_mode=true;
     for(uint32_t i=0;i<2u;++i)p.frame_cache[i].valid=false;
@@ -434,7 +444,7 @@ bool ln_photos_open_prepared(const struct ln_fat32_file*file,uint32_t offset,uin
 }
 bool ln_photos_active(void){return p.active;}
 bool ln_photos_pending(void){return p.pending;}
-#if !defined(LINNET_PROFILE_RELEASE)
+#if !defined(LINNET_PROFILE_RELEASE) || defined(LINNET_N58_LINK_CANDIDATE)
 void ln_photos_diagnostics(uint32_t out[32]){
     const uint32_t values[32]={0x544f4850u,0,p.phase,(uint32_t)p.error,p.active,p.ready,p.pending,p.view,
         p.file.size,p.verify_at,p.header.data_at,p.verify_crc,p.header.metadata_crc,p.v_photos,p.v_levels,p.v_tiles,

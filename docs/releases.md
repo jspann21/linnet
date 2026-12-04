@@ -8,9 +8,10 @@ not liable for device damage, data loss, or repair and recovery costs. See
 device.
 
 The **Build downloads** GitHub Actions workflow builds on version-tag pushes
-(`v*`), pull requests, and manual runs. After it succeeds, open the run
-under **Actions** and download `linnet-downloads`. These build artifacts expire
-after 14 days. Public release assets remain on the repository's Releases page.
+(`v*`), pull requests, and manual runs. Each successful build provides
+`linnet-downloads` under **Actions → run → Artifacts** for one day. Sign in to
+GitHub to download the packages. PR packages contain the proposed changes for
+testing. Public release assets remain on the repository's Releases page.
 
 ## Download contents
 
@@ -24,6 +25,10 @@ after 14 days. Public release assets remain on the repository's Releases page.
 | `linnet-classic6g-7g-user.zip` / `linnet-classic6g-7g-dev.zip` | iPod Classic 6G and 7G firmware (including 6.5G) and initial Boot setup; follow Media Manager's connection and button prompts |
 | `linnet-source.zip` | Repository source at the exact commit used for these builds, including build scripts and vendor notices |
 | `SHA256SUMS.txt` | SHA-256 checksums of the downloads and these instructions |
+
+Nano 1G uses separately released User and Developer ZIPs. See [Nano 4G package
+availability](#nano-4g-packages) for native player updates and installation status. The
+standard GitHub workflow builds the four firmware families in the table.
 
 Download **LinnetSetup.exe**, run it, and install. Open **Linnet** from the Start
 menu. The installer supports Windows 10 and later with x64 application support.
@@ -47,13 +52,13 @@ licenses, complete matching source archives, pinned dependency details and build
 script are included in `_internal/conversion-tools`. The executables remain
 separate and replaceable. See [FFmpeg's licensing information](https://ffmpeg.org/legal.html).
 
-Choose `-user.zip` for everyday use or `-dev.zip` for diagnostics and Linnet Link. Media Manager reads the build type and iPod model from the ZIP and displays them automatically.
+For the standard firmware bundles, choose `-user.zip` for everyday use or `-dev.zip` for diagnostics and Linnet Link. Media Manager reads the build type and iPod model from the ZIP and displays them automatically.
 
 Classic 6G, 6.5G and 7G use the same `classic6g-7g` download.
 
 Select the whole firmware ZIP for the detected target inside Media Manager
 **without extracting it**. Media Manager selects the required files for your
-installation. Each ZIP has a `README.txt`, `LICENSE.txt`, `NOTICE.txt`, a checksum manifest, and a `firmware/`
+installation. Each standard firmware ZIP has a `README.txt`, `LICENSE.txt`, `NOTICE.txt`, a checksum manifest, and a `firmware/`
 folder containing `linnet-os`, `linnet-boot-standard`, and `linnet-boot-multiboot`
 images and reports. Both bootloader variants support verified Rockbox startup
 choices, including files added after installing Linnet. Packaging runs image verification and the installer's bundle
@@ -102,7 +107,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe linnet release media --output out/releases/linnet-media-windows.zip --installer-output out/releases/LinnetSetup.exe
 ```
 
-Repeat both bundle types for the remaining targets. Classic uses the internal
+Repeat both bundle types for the remaining standard source-buildable targets. Classic uses the internal
 target ID `classic6g-n25` and the shared `classic6g-7g` download name. Installer
 packaging downloads and verifies the pinned Inno Setup compiler, then prepares
 it in portable mode under `out/toolchains/`. Its version and checksum are in
@@ -112,6 +117,22 @@ portable ZIP. Output files must not already exist; choose a fresh output
 directory when rebuilding. Local
 builds use the current working files, while GitHub uses the checked-out commit.
 Keep generated artifacts in `out/`, which is excluded from Git.
+
+### Nano 4G packages
+
+Fresh installation on a Nano running Apple software is unavailable until
+per-device NAND retirement checks are qualified. Distributable packages must
+exclude per-device NAND records and installation identifiers.
+A Nano running Linnet accepts a compatible User or Developer player update ZIP.
+See the [Nano 4G installation guide](media-manager.md#nano-4g-installation).
+
+Use `python linnet release nano-update --help` to package an update ZIP. To bundle
+updates with the Windows app, pass `--nano-update` and `--nano-developer-update`
+to `release media`. The two profiles must use the same Recovery pair. Media
+Manager rejects packages containing device-specific NAND records. The Windows
+package builder rejects fresh Nano installers.
+
+### Windows app branding
 
 Desktop branding uses `assets/linnet.ico` for the app, installer, uninstaller,
 and shortcuts, with matching PNG artwork in the setup wizard. Regenerate these

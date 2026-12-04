@@ -3,6 +3,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "linnet_target.h"
+#if defined(LINNET_HARDWARE_CLICKER) || defined(LINNET_HEADPHONE_CLICKER)
+#define LINNET_CLICK_FEEDBACK 1
+#endif
 uint32_t ln_time_us(void);
 /* Return a CPU address that bypasses cache for target SDRAM, when required. */
 uintptr_t ln_platform_uncached_address(uintptr_t address);
@@ -34,8 +37,14 @@ uint32_t ln_platform_clock_divider(void);
 void ln_platform_cache_marker(uint32_t value);
 bool ln_lcd_fill(uint16_t color);
 bool ln_lcd_boot(void);
+#if defined(LINNET_N58_RECOVERY_CANDIDATE)
+bool ln_lcd_recovery(unsigned state);
+bool ln_lcd_startup(unsigned state);
+#endif
 #if defined(LINNET_IMAGE_BOOT)
 bool ln_lcd_boot_apple(void);
+#endif
+#if defined(LINNET_IMAGE_BOOT) || defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE)
 bool ln_lcd_boot_menu(uint32_t available,uint32_t selected,bool starting);
 #endif
 /* Bounded, standalone field fault display, including release Boot. */

@@ -57,9 +57,7 @@ def read(identity):
     root = _root(identity)
     from .game_install import inventory
     snapshot=inventory(root,identity['target_id'])
-    if snapshot['valid']:
-        return {r['builtin'] for r in snapshot['rows'] if r['builtin']!=0xffffffff}
-    return supported(identity)
+    return {r['builtin'] for r in snapshot['rows'] if r['builtin']!=0xffffffff}
 
 
 def prepared(target, directory=None):
@@ -81,7 +79,7 @@ def choices(identity):
     identity=media.refresh(identity)
     from .game_install import inventory
     snapshot=inventory(identity['root'],identity['target_id'])
-    return dict(selected={r['builtin'] for r in snapshot['rows'] if r['builtin']!=0xffffffff} if snapshot['valid'] else read(identity),
+    return dict(selected={r['builtin'] for r in snapshot['rows'] if r['builtin']!=0xffffffff},
                 custom=[r for r in snapshot['rows'] if r['builtin']==0xffffffff])
 
 

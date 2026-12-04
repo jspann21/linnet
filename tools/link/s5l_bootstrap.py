@@ -14,6 +14,7 @@ import zlib
 
 from tools.link.apple_dfu import AppleDFU, interfaces
 from tools.studio.targets import ROOT
+from tools.inspect.windows_runtime import powershell_executable
 
 
 def location(instance):
@@ -21,7 +22,7 @@ def location(instance):
     script = ("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
               "ConvertTo-Json -Compress -InputObject @((Get-PnpDeviceProperty -InstanceId " + quoted +
               " -KeyName DEVPKEY_Device_LocationPaths).Data)")
-    result = subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',script],
+    result = subprocess.run([powershell_executable(),'-NoProfile','-NonInteractive','-Command',script],
                             capture_output=True,text=True,encoding='utf-8',timeout=15,check=True,
                             creationflags=subprocess.CREATE_NO_WINDOW)
     paths=json.loads(result.stdout)

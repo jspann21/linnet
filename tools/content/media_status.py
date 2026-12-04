@@ -11,7 +11,7 @@ from . import media_manager as media
 from . import media_library
 from .guard import require_linnet
 from .host_state import cache_directory, cache_root, cache_data_directory, file_stamp, load_json_object, save_json
-from .inventory import collect_records_by_kind as records_by_kind, skipped_paths, scan as scan_sources
+from .inventory import allows_apple_media, collect_records_by_kind as records_by_kind, skipped_paths, scan as scan_sources
 
 
 def _recent_verification(timestamp, now):
@@ -252,28 +252,34 @@ def _preparation_state(identity):
 def _library_snapshot(identity, *, progress=None):
     root = Path(identity['root'])
     from .retail_media import available_tracks, images, check_tracks_access
-    check_tracks_access(root)
+    target_id = identity['target_id']
+    apple_media = allows_apple_media(target_id)
+    if apple_media:
+        check_tracks_access(root)
     state = _preparation_state(identity)
     skipped = {kind: skipped_paths(state, kind) for kind in media.KINDS}
     # Inventory and visible rows share one traversal, including excluded files.
-    # File IDs are needed only when resolving either music metadata database.
-    # Without those databases, avoid a separate Windows query for every track.
+    # Fingerprints and metadata cache keys share the full track file identity.
+    # An existing database may reference other files in the same folders.
     try:
-        music_inodes = ((root / 'iPod_Control/iTunes/iTunesDB').is_file() or
+        has_database = ((apple_media and (root / 'iPod_Control/iTunes/iTunesDB').is_file()) or
                         (root / '.LINNET/LIBRARY.PDB').is_file())
     except (OSError, ValueError):
-        # Let the existing metadata readers handle inaccessible databases.
-        music_inodes = True
-    records = records_by_kind(root, include_inodes=music_inodes, progress=progress)
-    if progress:
-        progress('Reading Apple music library…')
-    retail_tracks = available_tracks(root, known_records=records['Music'], known_inodes=records.inodes)
-    if progress:
-        progress('Reading Apple photo library…')
-    retail_photos = images(root)
+        has_database = True
+    records = records_by_kind(root, target_id=target_id,
+                              inode_extensions=None if has_database else media.extensions('Music'),
+                              progress=progress)
+    retail_tracks, retail_photos = {}, []
+    if apple_media:
+        if progress:
+            progress('Reading Apple music library…')
+        retail_tracks = available_tracks(root, known_records=records['Music'], known_inodes=records.inodes)
+        if progress:
+            progress('Reading Apple photo library…')
+        retail_photos = images(root)
     inventory = scan_sources(root, skipped=skipped, records_by_kind=records, retail_photos=retail_photos,
                              fingerprint_kinds=('Music', 'Notes', 'Photos'), retail_tracks=retail_tracks,
-                             progress=progress)
+                             target_id=target_id, progress=progress)
     category_errors = []
     rows = media_library.list_items(identity, records_by_kind=records, retail_photos=retail_photos,
                                     retail_tracks=retail_tracks, category_errors=category_errors,
@@ -288,7 +294,7 @@ def _library_snapshot(identity, *, progress=None):
     return state, skipped, records, inventory, rows, retail_tracks
 
 
-def inspect(identity, photo_dimension=640, verification="metadata", *, progress=None):
+def inspect(identity, photo_dimension=640, verification="metadata", *, progress=None, check_publications=False):
     from tools.studio import installer
     media._volume_guard(identity)
     root = Path(identity['root'])
@@ -297,6 +303,11 @@ def inspect(identity, photo_dimension=640, verification="metadata", *, progress=
     # before reporting readiness or returning anything to the caller.
     with ThreadPoolExecutor(max_workers=2) as pool:
         refresh_future = pool.submit(media.refresh, identity)
+        if check_publications:
+            from .publish import _publication_markers
+            pending = _publication_markers(identity)
+            if pending:
+                return dict(publication_recovery_pending=True, identity=refresh_future.result(), groups=pending)
         snapshot_future = pool.submit(_library_snapshot, identity, progress=progress)
         refreshed = refresh_future.result()
         boot_future = pool.submit(installer.assess, refreshed, _validated_identity=True)
@@ -375,10 +386,12 @@ def inspect(identity, photo_dimension=640, verification="metadata", *, progress=
             row['status'] = 'Excluded from preparation'
     if any(row['kind'] == 'Music' and row['status'].startswith('Needs conversion:') for row in rows):
         readiness['Music'] = 'Needs conversion'
-    from . import apple_os
-    if progress:
-        progress('Checking media availability in Apple software…')
-    apple = apple_os.inspect(identity, records_by_kind=records, retail_tracks=retail_tracks)
+    apple = None
+    if allows_apple_media(identity['target_id']):
+        from . import apple_os
+        if progress:
+            progress('Checking media availability in Apple software…')
+        apple = apple_os.inspect(identity, records_by_kind=records, retail_tracks=retail_tracks)
     if progress:
         progress('Saving collection scan results on this computer…')
     _remember_verified(identity, verified, verified_before)
@@ -431,10 +444,15 @@ def plan(identity, pending, selected, videos, *, current_inventory=None,
         skipped['Music'].add(source.relative_to(root).as_posix().casefold())
     for _, destination in reused_audio:
         skipped['Music'].discard(destination.relative_to(root).as_posix().casefold())
-    if device_conversions and current_inventory is not None:
-        current_inventory = {**current_inventory, **media.scan(
-            root, tuple(kind for kind in selected if kind != 'Videos'), skipped=skipped,
-            checkpoint=check)}
+    # Limits, reconciliation and space estimates use the same counts. Recount
+    # Notes for its device limit even when the desktop supplied a prior scan.
+    refresh_kinds = (tuple(kind for kind in selected if kind != 'Videos')
+                     if current_inventory is None or device_conversions else
+                     tuple(kind for kind in selected if kind == 'Notes'))
+    current_inventory = dict(current_inventory or {})
+    if refresh_kinds:
+        current_inventory.update(scan_sources(root, refresh_kinds, skipped=skipped,
+                                              target_id=identity['target_id'], checkpoint=check))
     audio_conversions = sum('converted_bytes' in item for item in copies)
     audio_unplayable = sum('compatibility_issue' in item and 'converted_bytes' not in item for item in copies)
     audio_issues = [dict(source=item['source'], reason=item['compatibility_issue']) for item in copies
@@ -469,8 +487,7 @@ def plan(identity, pending, selected, videos, *, current_inventory=None,
                            if action['kind'] == 'Notes' and
                            Path(action['destination']).relative_to(root).as_posix().casefold()
                            not in skipped['Notes']}
-        total = scan_sources(root, ('Notes',), skipped=skipped,
-                             checkpoint=check)['Notes']['count'] + sum(
+        total = current_inventory['Notes']['count'] + sum(
             p['kind'] == 'Notes' and Path(p['source']).suffix.lower() in media.extensions('Notes')
             and p['destination'].casefold() not in replacing_notes for p in copies)
         if total > 256:

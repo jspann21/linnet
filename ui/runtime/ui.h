@@ -142,6 +142,12 @@ const struct ln_ui_asset *ln_ui_now_playing_art_sized(uint32_t *revision,uint32_
 bool ln_ui_now_playing_art_loading(void);
 uint32_t ln_ui_palette_tick(struct ln_ui_state *state,uint32_t now_us);
 bool ln_ui_status_refresh(struct ln_ui_state *state);
+/* Optional native viewport negotiation. Missing hooks retain compiled geometry.
+ * Commit binds the next CPU canvas to the panel transform at a frame boundary. */
+bool ln_ui_viewport_request(uint32_t *width,uint32_t *height,uint32_t *revision);
+bool ln_ui_viewport_commit(uint32_t revision);
+void ln_ui_viewport_size(uint32_t *width,uint32_t *height);
+bool ln_ui_canvas_rotatable(ln_ui_canvas_fn canvas);
 uint32_t ln_ui_visible_capacity(const struct ln_ui_state *state);
 uint32_t ln_ui_first_visible(struct ln_ui_state *state);
 uint32_t ln_ui_focused_count(const struct ln_ui_state *state);

@@ -20,7 +20,7 @@ from .host_state import (
     file_stamp as _receipt_stamp,
     save_json as _save,
 )
-from .inventory import file_records as _file_records, source_folders
+from .inventory import allows_apple_media, file_records as _file_records, source_folders
 from .media_imports import _planning_records, _same_file_bytes
 from .media_options import (
     Cancelled,
@@ -152,7 +152,8 @@ def video_jobs(root, pending=(), selection=None, skipped=(), *, identity, snapsh
                     generated.add(str(root / path).casefold())
     except (OSError, ValueError, UnicodeError, TypeError, AttributeError, IndexError):
         pass
-    available = [str(path) for source in source_folders(root, "Videos")
+    sources = source_folders(root, "Videos", target_id=identity.get('target_id'))
+    available = [str(path) for source in sources
                  for path, _ in _file_records(source, allowed=scan_allowed, checkpoint=check)
                  if str(path).casefold() not in generated and
                  (not excluded or path.relative_to(root).as_posix().casefold() not in excluded)]
@@ -169,7 +170,7 @@ def video_jobs(root, pending=(), selection=None, skipped=(), *, identity, snapsh
     native = [name for name in available if Path(name).suffix.lower() in native_extensions]
     chosen = available if selection is None else selection
     chosen = list(dict.fromkeys([*native, *chosen]))
-    source_roots = [path.resolve() for path in source_folders(root, 'Videos')]
+    source_roots = [path.resolve() for path in sources]
     jobs = {}
     queued_relatives = set()
 
@@ -361,6 +362,7 @@ def _prepare_videos(root, cache, identity, media_profile, state, state_path, vid
     volume_scope = cache_volume_scope(root)
     failed = 0
     retail_titles = None
+    apple_media = allows_apple_media(identity.get('target_id'))
     catalog_snapshot = {}
     def remember_generated(source, outputs):
         if media_profile['video_backend'] != 'bcm-mp4':
@@ -382,7 +384,7 @@ def _prepare_videos(root, cache, identity, media_profile, state, state_path, vid
             source_info = source.stat()
             source_stamp = _receipt_stamp(source_info)
             label = job.get('catalog_title')
-            if not label and source.is_relative_to(root):
+            if not label and apple_media and source.is_relative_to(root):
                 if retail_titles is None:
                     from .retail_media import available_tracks
                     retail_titles = available_tracks(root)

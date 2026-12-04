@@ -40,7 +40,7 @@ def register_device(commands):
     info = device.add_parser("info")
     _link_arguments(info, required=False)
     wait = device.add_parser('wait-ready', help='Rediscover by USB serial and verify OS health and optional image/library')
-    wait.add_argument('--serial', required=True)
+    _link_arguments(wait)
     wait.add_argument('--image', type=Path)
     _readiness_arguments(wait)
     screenshot = device.add_parser('screenshot', help='Save a CRC-verified native framebuffer as PNG')
@@ -191,7 +191,7 @@ def run_device(args, emit):
     if args.action == 'wait-ready':
         from tools.link.campaign import wait_ready
         expected = inspect(args.image.read_bytes()) if args.image else None
-        emit(wait_ready(args.serial, expected=expected, library=args.library, timeout=args.timeout))
+        emit(wait_ready(args.serial,port=args.port,expected=expected, library=args.library, timeout=args.timeout))
     elif args.action == "detect-retail":
         from tools.inspect.retail_device import detect
         result = detect(args.mount)
@@ -312,7 +312,7 @@ def run_device(args, emit):
         else:
             emit(status(args.mount))
     else:
-        from tools.link.transport import SerialTransport
+        from tools.link.transport import discover
         if args.port or args.serial:
             from tools.link.campaign import connect
             if args.action == 'boot':
@@ -322,12 +322,13 @@ def run_device(args, emit):
                     raise ValueError('readiness timeout must be in (0, 600] seconds')
                 payload = args.image.read_bytes()
                 requested = inspect(payload)
-                if args.wait and requested['profile'] == 'release':
-                    raise ValueError('release images do not expose Linnet Link readiness')
                 print('Waiting for the device startup endpoint before upload.', file=sys.stderr)
             session, connected_device, identity = connect(port=args.port, serial_number=args.serial,
                 deadline_seconds=180 if args.action == 'boot' else 15)
             try:
+                native=connected_device.get('transport')=='nano4-native'
+                if args.action=='boot' and args.wait and requested['profile']=='release' and not native:
+                    raise ValueError('release images do not expose Linnet Link readiness')
                 if args.action == 'boot' and not identity.get('healthy'):
                     from tools.link.campaign import wait_upload_ready
                     print('Waiting for persistent startup to settle before upload.', file=sys.stderr)
@@ -392,7 +393,8 @@ def run_device(args, emit):
                     emit(dict(accepted=True, mode=args.mode, previous_identity=identity))
                 elif args.action == "boot":
                     import hashlib
-                    verify_device_report(args.image,requested,connected_device['serial_number'],identity['target_id'])
+                    if not native:
+                        verify_device_report(args.image,requested,connected_device['serial_number'],identity['target_id'])
                     print(f'Uploading {len(payload):,} bytes to RAM.', file=sys.stderr)
                     session.upload(payload,image_path=args.image)
                     print('Verifying the staged image.', file=sys.stderr)
@@ -406,7 +408,7 @@ def run_device(args, emit):
                         session.close()
                         session=None
                         try:
-                            result['verification']=wait_ready(connected_device['serial_number'], expected=requested,
+                            result['verification']=wait_ready(connected_device['serial_number'],port=connected_device['port'] if native else None, expected=requested,
                                 generation=(identity['generation']+1)&0xffffffff, library=args.library, timeout=args.timeout)
                         except (ValueError,RuntimeError,OSError) as exc:
                             raise RuntimeError(f'RAM boot was accepted but verification failed: {exc}; inspect state before another boot') from exc
@@ -415,5 +417,5 @@ def run_device(args, emit):
                 if session is not None:
                     session.close()
         else:
-            emit(dict(ports=SerialTransport.discover(), note="Select Linnet Link with --serial or its current --port to handshake."))
+            emit(dict(ports=discover(), note="Select Linnet Link with --serial or its current --port to handshake."))
     return 0

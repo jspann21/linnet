@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import subprocess
+from tools.inspect.windows_runtime import powershell_executable
 
 
 def recent_bad_block(identity, since):
@@ -38,7 +39,7 @@ foreach ($event in $events) {
 }
 '''.replace('CONFIG', config)
     try:
-        result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
+        result = subprocess.run([powershell_executable(), '-NoProfile', '-NonInteractive', '-Command', script],
             capture_output=True, text=True, timeout=8, creationflags=subprocess.CREATE_NO_WINDOW)
         evidence = json.loads(result.stdout) if result.returncode == 0 and result.stdout.strip() else None
         if isinstance(evidence, dict) and evidence.get('event_id') == 7:

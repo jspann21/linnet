@@ -1,9 +1,11 @@
 # Linnet Link
 
 Linnet Link provides USB diagnostics, input, screenshots, RAM boot, and persistent
-OS updates in **development and trace OS builds**. User OS builds exclude it.
-Classic installation and recovery also use a separate temporary Link connection.
-General library transfers use Disk Mode.
+OS updates in **development and trace OS builds**. Nano 4G also has a native
+Link connection in User firmware. On that model use Media Manager to change
+builds, take screenshots and open Disk Mode. Native Nano devices use the Apple
+Windows USB driver. Classic installation and recovery also use a temporary
+Link connection. General library transfers use Disk Mode.
 
 Run commands from the source environment described in the
 [README](../README.md#develop-on-windows). Replace `PORT`, `DEVICE_SERIAL`,
@@ -12,7 +14,8 @@ after a mode change.
 
 ## Everyday USB operations
 
-Discover with `python linnet device info`, then handshake the listed Linnet USB serial:
+For a serial Link device, discover with `python linnet device info`, then
+handshake the listed Linnet USB serial:
 
 ```console
 python linnet device info --serial DEVICE_SERIAL

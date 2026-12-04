@@ -1,0 +1,67 @@
+# Published community route under review, not enabled installation policy.
+version = 1
+target_id = "nano4g-n58s"
+route = "nand-first-stage-with-preserved-apple-image"
+status = "research"
+installation_enabled = false
+review_url = "https://gerrit.rockbox.org/r/c/rockbox/+/8037"
+review_revision = "541629cb835130036da58d3761e11be867796f14"
+source_document = "firmware/target/arm/s5l8702/ipodnano4g/stage0-install.md"
+primary_bank = 0
+preserve_apple_image = true
+single_boot_allowed = false
+require_spare_outside_vfl = true
+require_spare_fully_erased_or_verified_apple_copy = true
+require_backup_readback = true
+require_restore_readback = true
+
+# 8037 alone retains stub page readers. These later revisions supply the
+# hardware reference needed to assess that design; none is imported as code.
+[hardware_reference]
+status = "under-review-stack-not-qualified-linnet-installer"
+foundation = "a9625a7485244c07607f3600832020f84e220ed8"
+vsvfl = "aaac181289edc5f8c0b5c108b518d2521acabbd3"
+ecc16 = "bb906f602ef53f782c6954974558b176446c9f7f"
+fmss_assembler = "1768c6c75bd8c61103a43a7d9aded4cfa68f8b20"
+fmss_programs = "6cf410cef0c82f3453036f3eb3c9234804c227c9"
+page_reads = "f3e909bb9619b7c7bcf34543a2cbc7639fc46551"
+boot_reads = "b714331dfd74958dfe60d103bb23a6b18d59ea6a"
+buffer_reset = "3f64cb670f4f386b84a599fdabebc65a5938086d"
+context_scan = "bdd4f75d05686a0c106a0f4a396ad97124f30498"
+apple_chainload = "a5bf3208ca3e859ba663226a48cdafcd8f802fce"
+virtual_banks = "01b227369a43c7a8598ed8b9cb78214abde4a6f0"
+chip_populations = "8e6da0a69cf38c8538ce33d72a32a44dababfcba"
+dfu_payload_bounds = "0624f13e4a2c416a4e86571d5c41f29ed6dcc19d"
+context_scan_first_block = 1
+context_scan_end_block_exclusive = 200
+accepted_chip_enable_counts = [2, 4]
+require_contiguous_identical_chips = true
+filesystem_parity_bytes = [13, 26]
+
+[readonly_image_candidate]
+# Published model-wide authentication for this exact fixed header only.
+# No unit key, serial number, or dump-derived identity is used.
+format = 4
+body_bytes = 114688
+entry_pc = 570426880
+header_first64_sha256 = "af7f2dcb547bc2b23021023c706a2b092cd5736e34bf7f867fe323fb2af98f65"
+header_authentication_hex = "9711b59214344bf231cf20fb2bfaf6a9"
+installation_enabled = false
+
+[apple_image]
+# Firmware-family public certificates from Apple's public 1.0.4 archive.
+# These identify Apple's S5L8720 signing chain, not an individual iPod.
+source_archive = "iPod_31.1.0.4.ipsw"
+source_archive_sha256 = "fc8da31398dc153d09bf7a3d9d6888041b6bc17b43f70f7a30ad58e28b252a88"
+source_member = "N58s.bootloader.release.rb3"
+upstream_allowed_image_sha1 = "70bc6c5ed85e2e0c8c270bc54e8773fe0ce6cd7a"
+upstream_allowed_image_sha256 = "69caf14cab036f797041bf3e9aa296e84fedf73003941ec4e60f7ca0c07f1a02"
+# Read-only model-key decryption of the authenticated public archive member.
+decrypted_body_sha256 = "7addb99369f5632a3c5968e2a1b2c807715a528c2cef64fae36fb9145b86c630"
+boot_logical_block_sha256 = "611de6a52e17e06df8e4cd6dee58af8e05ca5f67971b8acb7415cf3c564a6ecb"
+certificate_chain_bytes = 3043
+certificate_chain_sha256 = "336c52fd6eac1bbe3f2ae637ba396469073cb859ab0f5a285a256bea540cded2"
+leaf_certificate_bytes = 815
+leaf_certificate_sha256 = "e0c43ba92e553269209509240cf4e41e093ab7bb36b18c884edbfbccfbad70f1"
+signature_bytes = 128
+max_data_bytes = 150528

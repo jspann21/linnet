@@ -10,10 +10,11 @@ from tools.content.media_manager import format_size as size
 from tools.studio import boot_upgrade, installer, startup_default
 from tools.studio.targets import TARGETS
 
+from .media_setup_nano4g import TARGET as NANO4G, Nano4gSetup, is_stock_nano, nano_link_mode
 from .media_widgets import ComboBox, box, button, label
 
 
-class SetupWorkspace:
+class SetupWorkspace(Nano4gSetup):
     """Firmware setup, recovery, startup selection, and removal UI."""
 
     def _complete_uninstall_trash(self, result):
@@ -105,52 +106,114 @@ class SetupWorkspace:
 
     def update_setup_status(self):
         loading = self.busy and self.review is None
-        self.discovery_issue.setText('A connected iPod needs attention: ' + '; '.join(self.discovery_errors))
-        self.discovery_issue.setVisible(bool(self.discovery_errors))
+        removing_nano = bool(self.busy and self.active_operation and self.active_operation.tag == 'uninstall' and
+            self.identity and self.identity.get('native_target_id') == NANO4G)
         from tools.studio.device_support import describe
         support_identity = self.identity or (self.link_connection or {}).get('identity')
+        report = self.hardware_report or {}
+        connection = report.get('connection')
+        self.discovery_issue.setText('Some connected iPods could not be fully read. See Diagnostics for details.')
+        self.discovery_issue.setVisible(bool(self.discovery_errors and not connection and not self.busy))
         if self.identity is None and self.link_connection:
             support_identity = dict(support_identity, **self.link_connection.get('product', {}))
         support = describe(support_identity, self.review)
-        self.support_status.setText(self.hardware_report['summary'] if not support_identity and self.hardware_report else
-                                   support['title'] + ' — ' + support['detail'])
-        report = self.hardware_report or {}
+        mode = nano_link_mode(self.link_connection)
+        if mode == 'os':
+            support = dict(title='Linnet installed', detail='Open Disk Mode to manage your Nano’s media.')
+        elif mode == 'recovery':
+            root_ready = (self.link_connection.get('native_recovery_state') or {}).get('root_selected')
+            support = dict(title='Nano recovery is connected',
+                detail='Choose Repair Nano OS to reinstall Linnet, or check a saved repair.' if root_ready else
+                       'Keep USB connected and refresh after recovery identifies the installed system.')
+        if support_identity:
+            support_text = support['title'] + ' — ' + support['detail']
+        elif connection:
+            support_text = connection['detail']
+        else:
+            support_text = report['summary'] if report.get('usb') or report.get('errors') else ''
+        self.support_status.setText(support_text)
+        self.support_status.setVisible(bool(support_text))
         hardware_context = bool((self.identity and self.device_connected) or self.link_connection or
                                 self.discovery_errors or any(report.get(key) for key in
                                 ('usb', 'disks', 'recognized', 'runtime', 'errors', 'discovery_issue_count')))
         self.hardware_report_button.setVisible(hardware_context)
         self.hardware_report_button.setEnabled(not self.busy)
-        self.setup_progress.setVisible(loading)
-        setting_up = bool(self.busy and self.active_operation and self.active_operation.tag=='classic_install')
+        self.setup_progress.setVisible(loading or removing_nano)
+        setting_up = bool(self.busy and self.active_operation and self.active_operation.tag in
+                          ('classic_install', 'nano_native_update', 'nano_native_repair', 'nano_native_recovery', 'nano_native_install'))
         link = self.link_connection
+        native_ram = next((item for item in report.get('native_ram', []) if item.get('target_id') == NANO4G),
+                          None) if not self.identity and not link else None
+        selected_setup = report.get('selected_setup') if not self.identity and not link else None
+        self.update_nano_setup(mode, selected_setup)
         linked_os = bool(link and link['identity']['image_kind'] == 'os' and self.review is None)
-        self.connection_help.setVisible(self.identity is None and link is None and not setting_up)
+        show_disk_mode_help = not connection or connection['status'] in ('usb-only', 'no-media')
+        self.connection_help.setVisible(self.identity is None and link is None and not setting_up and not native_ram and show_disk_mode_help)
         self.setup_find_button.setVisible(self.identity is None and link is None and not setting_up)
+        self.setup_find_button.setText('Refresh' if native_ram else 'Find iPod')
+        if selected_setup:
+            self.connection_help.hide()
+            self.setup_find_button.setText('Refresh')
         self.link_disk_button.setVisible(bool(link and link.get('can_open_disk')))
         self.link_disk_button.setEnabled(bool(link and link.get('can_open_disk')) and not self.busy)
         self.setup_find_button.setEnabled(not self.busy)
         if not self.busy:
             from tools.studio.classic_setup import pending
             scope = dict(target_id=link['identity']['target_id'],linnet_usb_serial=link['serial']) if link else self.identity
-            resumable = self.review is None and bool(pending(scope))
+            resumable = self.review is None and not selected_setup and not native_ram and bool(pending(scope))
             self.resume_classic_button.setVisible(resumable)
             if link and resumable:self.link_disk_button.hide()
         show_link_actions = linked_os and self.resume_classic_button.isHidden() and not setting_up
         self.link_setup_panel.setVisible(show_link_actions)
-        for action in (self.link_startup_button, self.link_build_button, self.link_uninstall_button):
-            action.setEnabled(bool(show_link_actions and link.get('can_open_disk')) and not self.busy)
+        nano4_link = bool(link and link['identity']['target_id'] == NANO4G)
+        self.link_startup_panel.setVisible(not nano4_link)
+        link_actions_enabled = bool(show_link_actions and link.get('can_open_disk')) and not self.busy
+        self.link_startup_button.setEnabled(link_actions_enabled and not nano4_link)
+        self.link_build_button.setEnabled(link_actions_enabled and (
+            not nano4_link or mode == 'os' and not self.publication_recovery_pending))
+        self.link_uninstall_button.setEnabled(link_actions_enabled)
         self.link_uninstall_detail.setText(
             'Opens Disk Mode automatically, then asks you to confirm removal. Your media folders are kept.'
             if link and link.get('can_open_disk') else
             'Enter Apple Disk Mode, then choose Find iPod to review removal: hold Menu + Select until restart, '
             'then immediately hold Select + Play/Pause until Disk Mode appears.')
         self.resume_classic_button.setEnabled(not self.busy)
+        native_failure = ('removal' if getattr(self, 'native_removal_failure', False) else
+                          getattr(self, 'native_software_failure', ''))
+        if native_failure and not self.identity and not link:
+            self.connection_help.hide()
+            self.nano_setup_panel.hide()
+            self.support_status.hide()
+            self.setup_device.setText('Nano '+native_failure+' stopped')
+            self.setup_software.setText('Keep USB connected. Saved recovery files are retained on this computer.'
+                if native_failure == 'removal' else 'Keep USB connected. The saved operation has not been repeated.')
+            self.setup_software.show()
+            self.install_detail.setText('Check the saved '+native_failure+' result before trying again. '
+                                       'Do not enter Apple Disk Mode unless the recovery instructions ask for it.')
+            self.install_detail.show()
+            return
+        if removing_nano:
+            self.support_status.hide()
+            self.render_activity_status()
+            self.setup_device.setText('Removing Linnet from your Nano')
+            self.setup_software.setText('Keep USB connected until Apple startup and media verification finish.')
+            self.setup_software.show()
+            return
+        if self.busy and self.active_operation and self.active_operation.tag == 'nano_native_install':
+            self.support_status.hide()
+            self.setup_device.setText('Setting up your Nano')
+            self.setup_software.setText('Keep USB connected.')
+            self.setup_software.show()
+            return
         if self.review is not None:
             return
-        if link:
-            self.setup_device.setText(link['target_name'].replace('Linnet for ', '') + ' · …' + link['serial'][-6:])
+        elif link:
+            name = link['target_name'].removeprefix('Linnet for ')
+            serial = link.get('serial') or link.get('disk_serial')
+            self.setup_device.setText(f'{name} · …{serial[-6:]}' if serial else name)
             build = installer.BUILD_LABELS[link['identity']['profile']]
             self.setup_software.setText('Connected through Linnet Link' if linked_os else 'Recovery connected')
+            self.setup_software.show()
             self.link_disk_button.setText('Open Disk Mode')
             self.link_build_status.setText(build + ' running')
             self.install_detail.setText('Setup is continuing automatically. Keep USB connected.' if setting_up else
@@ -160,12 +223,22 @@ class SetupWorkspace:
                 'Linnet Link is connected. This iPod’s storage is not available yet.')
             self.install_detail.setVisible(setting_up or not self.resume_classic_button.isHidden() or not link.get('can_open_disk'))
             return
-        if self.identity:
+        if native_ram:
+            self.setup_device.setText('iPod nano (4th generation)')
+            self.setup_software.setText('Linnet Recovery connected' if native_ram.get('execution_role') == 'recovery-candidate' else
+                'Linnet ' + ('OS' if native_ram['image_kind'] == 'os' else 'Boot') + ' connected')
+        elif self.identity:
             self.setup_device.setText(self.device_title(self.identity))
             self.setup_software.setText('Checking iPod setup…' if loading else 'Choose Refresh to check installed software.')
+            self.setup_software.show()
+        elif connection:
+            self.setup_device.setText(connection['label'])
+            self.setup_software.setText(connection['title'])
+            self.setup_software.show()
         else:
             self.setup_device.setText('Looking for your iPod…' if loading else 'Connect your iPod with USB.')
             self.setup_software.setText('Device detection is in progress.' if loading else '')
+            self.setup_software.hide()
 
     def review_uninstall_trash(self):
         if self.busy or not self.identity or not self.device_connected or not self.review or self.review['uninstall'].get('blocker') != 'trash':
@@ -188,6 +261,7 @@ class SetupWorkspace:
         self.setup_device.setText((identity.get('volume_label') or 'iPod') + ' · ' +
                                   identity['target_name'].replace('Linnet for ', ''))
         self.setup_software.setText('Connected by USB · ' + identity['drive'] + ' · …' + identity['disk_serial'][-6:])
+        self.setup_software.show()
         self.setup_software.setToolTip(installer.build_description(review['linnet']))
         native = review['identity'].get('native_target_id') == review['identity']['target_id']
         available_boot = [option for option in review['boot_options'] if option['kind'] == 'linnet']
@@ -213,7 +287,9 @@ class SetupWorkspace:
                 if method['id'] == review.get('default_installation_method'):
                     self.method_choice.setCurrentIndex(self.method_choice.count() - 1)
         summary = review['summary']
-        if (review['action'] == 'unsupported' and review['target']['boot_layout'] == 's5l-nor' and
+        if is_stock_nano(identity) and review['linnet']['state'] == 'absent':
+            summary = TARGETS[NANO4G].get('stock_install_blocker') or 'Choose Install Linnet OS to start setup.'
+        elif (review['action'] == 'unsupported' and review['target']['boot_layout'] == 's5l-nor' and
                 review['linnet']['state'] == 'absent'):
             if (review.get('recovery') or {}).get('strategy') == 'native-nor' and review['recovery'].get('phase') == 'installed':
                 summary = ('Linnet Boot is already installed. Start Linnet Boot, enter Linnet Disk Mode, '
@@ -248,6 +324,11 @@ class SetupWorkspace:
         self.update_install_action()
 
     def update_install_action(self):
+        target = (self.identity or {}).get('target_id') or ((self.review or {}).get('identity') or {}).get('target_id')
+        source_blocker = TARGETS.get(target, {}).get('firmware_source_blocker')
+        if source_blocker and self.build_from_source.isChecked():
+            with QSignalBlocker(self.build_from_source):
+                self.build_from_source.setChecked(False)
         resume = bool(self.review and self.review.get('action') == 'resume')
         from_source = self.build_from_source.isChecked() and not getattr(sys, 'frozen', False) and not resume
         selection = self.firmware_status() if not from_source and not resume else None
@@ -277,9 +358,16 @@ class SetupWorkspace:
         self.installed_build.setToolTip(installer.build_description(review['linnet']) if installed else '')
         candidate = bool(installed and review['linnet'].get('candidate_pending'))
         next_build = labels.get((review or {}).get('linnet', {}).get('next_profile'), 'Firmware')
-        self.build_summary.setText(next_build + ' ready to start. Eject safely to finish the update.' if candidate else
+        developer_error = (review or {}).get('developer_update_error')
+        startup_update = bool((review or {}).get('developer_startup_update'))
+        startup_detail = 'The first Developer update also updates the startup selector.'
+        staged_error = None
+        if candidate and review['linnet'].get('next_profile') != 'release':
+            staged_error = developer_error or ('Choose Developer firmware again to finish updating '
+                                               'the startup selector and firmware.' if startup_update else None)
+        self.build_summary.setText(staged_error or (next_build + ' ready to start. Eject safely to finish the update.' if candidate else
                                   'Includes diagnostics and Linnet Link.' if installed and profile in ('dev', 'trace') else
-                                  'For everyday listening.' if installed else 'Your media stays on the iPod.')
+                                  'For everyday listening.' if installed else 'Your media stays on the iPod.'))
         forced_editor = not installed or bool(review and review['action'] == 'resume') or pending
         show_editor = bool(can_install or upgrade or pending) and (self.build_editor_open or forced_editor)
         self.build_editor.setVisible(show_editor)
@@ -289,16 +377,18 @@ class SetupWorkspace:
         self.build_editor_button.setText('Hide options' if self.build_editor_open else 'Change firmware…')
         self.uninstall_panel.setVisible(bool(review and (review['linnet']['state'] != 'absent' or
                                                         review['recovery'] or review['uninstall']['available'])))
-        if review is None and not self.link_connection and not (self.busy and self.active_operation and self.active_operation.tag=='classic_install'):
+        if review is None and not self.link_connection and not getattr(self, 'native_removal_failure', False) and not getattr(self, 'native_software_failure', '') and not (self.busy and self.active_operation and
+                self.active_operation.tag in ('classic_install', 'nano_native_install')):
             self.install_detail.hide()
         enabled = not self.busy and self.identity is not None and self.review is not None and bool(option and option.get('selectable'))
         linnet = option and option['kind'] == 'linnet'
-        self.build_from_source.setEnabled(not self.busy and not resume and not getattr(sys, 'frozen', False))
+        self.build_from_source.setEnabled(not self.busy and not resume and not source_blocker and not getattr(sys, 'frozen', False))
+        self.build_from_source.setToolTip(source_blocker or '')
         self.build_title.setVisible(from_source)
         self.boot_choice.setVisible(from_source)
         self.source_build_detail.setVisible(from_source)
-        self.source_build_detail.setText('Includes diagnostics and Linnet Link.' if option and option.get('build') == 'dev' else
-                                         'For everyday use.')
+        source_detail = developer_error or (startup_detail if startup_update else 'Includes diagnostics and Linnet Link.')
+        self.source_build_detail.setText(source_detail if option and option.get('build') == 'dev' else 'For everyday use.')
         self.source_options_button.setVisible(not resume)
         self.source_options_button.setEnabled(not self.busy and not resume)
         self.source_options.setVisible(not resume and self.source_options_button.isChecked())
@@ -316,6 +406,10 @@ class SetupWorkspace:
             state, action = 'source', 'Use a ZIP…'
         else:
             title, detail, state, action = (selection[key] for key in ('title', 'detail', 'state', 'action'))
+            if desired == 'dev' and developer_error:
+                detail, state = developer_error, 'warning'
+            elif desired == 'dev' and startup_update:
+                detail = startup_detail
         self.firmware_summary.setText(title)
         self.boot_detail.setText(detail)
         self.firmware_button.setText(action)
@@ -330,7 +424,7 @@ class SetupWorkspace:
         self.method_detail.setText(method.get('detail', '') if method and linnet else '')
         enabled = enabled and bool(method and method.get('enabled')) if linnet else enabled and not bool(option and option.get('active'))
         if linnet and not resume and not from_source:
-            enabled = enabled and bool(firmware)
+            enabled = enabled and bool(firmware) and not (desired == 'dev' and developer_error)
         self.method_choice.setEnabled(bool(linnet and method) and not self.busy)
         self.boot_choice.setEnabled(from_source and not self.busy and self.review is not None and self.boot_choice.count() > 0)
         self.install_button.setEnabled(enabled)
@@ -341,21 +435,16 @@ class SetupWorkspace:
         self.uninstall_button.setEnabled(not self.busy and self.device_connected and bool(
             self.identity and self.review and (self.review['uninstall']['available'] or
                                               self.review['uninstall'].get('blocker') == 'trash')))
-        show_default = bool(self.review and self.review['linnet']['state'] == 'installed')
-        self.startup_panel.setVisible(show_default)
-        for widget in (self.default_title, self.default_detail, self.default_choice, self.default_button,
-                       self.boot_upgrade_button, self.boot_upgrade_detail):
-            widget.setVisible(show_default)
         startup = getattr(self, 'startup_state', dict(supported=False, choices=[], default='linnet'))
-        self.default_row.setVisible(show_default and startup['supported'])
-        self.default_detail.setVisible(show_default and startup['supported'])
-        self.default_choice.setVisible(show_default and startup['supported'])
-        self.default_button.setVisible(show_default and startup['supported'])
-        self.default_choice.setEnabled(not self.busy and startup['supported'])
-        self.default_button.setEnabled(not self.busy and startup['supported'] and
-                                       self.default_choice.currentData() != startup['default'])
-        upgrade = getattr(self, 'boot_upgrade_available', False)
-        pending = getattr(self, 'boot_upgrade_pending', False)
+        show_default = bool(target != NANO4G and self.review and self.review['linnet']['state'] == 'installed')
+        show_setting = show_default and startup['supported']
+        self.startup_panel.setVisible(show_default)
+        self.default_row.setVisible(show_setting)
+        self.default_detail.setVisible(show_setting)
+        self.default_choice.setEnabled(not self.busy and show_setting)
+        self.default_button.setEnabled(not self.busy and show_setting and self.default_choice.currentData() != startup['default'])
+        upgrade = target != NANO4G and getattr(self, 'boot_upgrade_available', False)
+        pending = target != NANO4G and getattr(self, 'boot_upgrade_pending', False)
         self.boot_upgrade_button.setVisible(show_default and (upgrade or pending))
         self.boot_upgrade_button.setText('Resume startup selector update' if pending else 'Update startup selector')
         self.boot_upgrade_button.setEnabled(not self.busy and (pending or upgrade))
@@ -415,6 +504,9 @@ class SetupWorkspace:
                             'will be preserved. ' + ('The confirmed OS will be retained for rollback.'
                             if method['strategy'] == 'native-volume' else
                             'Superseded Linnet system files will be archived.'))
+        if option.get('build') == 'dev' and self.review.get('developer_startup_update') == 'native-directory':
+            description += ('\n\nWindows will request administrator approval for the one-time '
+                            'startup selector update. Later firmware switches use the updated selector.')
         if not self.dialog('Resume installation' if resume else 'Install firmware',
                            description + '\n\nKeep the iPod connected until installation finishes.',
                            'Resume' if resume else 'Install'):
@@ -474,6 +566,10 @@ class SetupWorkspace:
     def open_link_setup(self, section):
         if self.busy or not self.link_connection or not self.link_connection.get('can_open_disk'):
             return
+        if self.link_connection['identity']['target_id'] == NANO4G and section in ('build', 'startup'):
+            if section == 'build' and nano_link_mode(self.link_connection) == 'os':
+                self.update_nano_native()
+            return
         from tools.studio.media_link import open_setup
         connection = self.link_connection
         self.work('link_setup', lambda: open_setup(connection, section=section, progress=self.events.progress.emit),
@@ -482,7 +578,8 @@ class SetupWorkspace:
     def save_default_startup(self):
         if not self.default_button.isEnabled():
             return
-        identity, choice = self.identity, self.default_choice.currentData()
+        identity = self.identity
+        choice = self.default_choice.currentData()
         self.work('startup_default', lambda: startup_default.set_default(identity, choice),
                   'Saving default startup…')
 
@@ -524,11 +621,15 @@ class SetupWorkspace:
         identity = self.identity
         previous = self.review['uninstall']['previous']
         startup = 'rockbox' if previous == 'Rockbox' else 'apple'
-        message = (f"Restore {previous} as the default startup software and remove Linnet OS from "
-                   f"{self.device_title(identity)}?\n\n"
+        nano = identity['target_id'] == NANO4G
+        restore = 'Restore Apple iPod software' if nano else f'Restore {previous} as the default startup software'
+        media_note = ('After restoration, manage your library with Apple software.' if nano else
+                      'Apple OS may need a library sync to show media that was prepared only for Linnet.')
+        if nano and TARGETS[NANO4G].get('stock_install_blocker'):
+            media_note += ' After removal, Media Manager cannot currently reinstall Linnet on this Nano.'
+        message = (f"{restore} and remove Linnet OS from {self.device_title(identity)}?\n\n"
                    "Linnet settings, prepared libraries, and system files in .LINNET will be deleted. "
-                   "Your Music, Photos, Videos, and Notes folders will remain. "
-                   "Apple OS may need a library sync to show media that was prepared only for Linnet.\n\n"
+                   f"Your Music, Photos, Videos, and Notes folders will remain. {media_note}\n\n"
                    "Keep the iPod connected until removal finishes, then eject it safely.")
         if trash_rows:
             message = ('Trash isn’t empty. Continuing will permanently empty Trash '

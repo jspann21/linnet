@@ -179,6 +179,18 @@ static int state_valid(const struct ln_boot_state *state)
         state->attempt_pending <= 1 && (!state->attempt_pending || state->candidate_slot <= 1);
 }
 
+unsigned ln_boot_startup_default(const uint8_t *bytes,size_t length,uint32_t target,unsigned options)
+{
+    static const uint8_t magic[8]={'L','N','S','T','A','R','T','1'};
+    if(!bytes||length!=LINNET_STARTUP_SETTINGS_SIZE||!ln_bytes_equal(bytes,magic,8)||
+       ln_read_le32(bytes+8)!=target||ln_read_le32(bytes+508)!=ln_crc32(bytes,508))
+        return LN_STARTUP_LINNET;
+    for(unsigned n=16;n<508;n++)if(bytes[n])return LN_STARTUP_LINNET;
+    unsigned choice=ln_read_le32(bytes+12);
+    return choice>=LN_STARTUP_LINNET&&choice<=LN_STARTUP_APPLE&&
+        (options&LN_STARTUP_OPTION(choice))?choice:LN_STARTUP_LINNET;
+}
+
 void ln_boot_state_init(struct ln_boot_state *state, uint8_t confirmed_slot)
 {
     if (!state) return;
@@ -225,6 +237,7 @@ int ln_boot_after_reset(struct ln_boot_state *state)
 {
     if (!state_valid(state)) return 0;
     if (state->attempt_pending) {
+        if (state->generation == UINT32_MAX) return 0;
         state->candidate_slot = LINNET_BOOT_NO_SLOT;
         state->attempt_pending = 0;
         ++state->generation;
@@ -235,7 +248,7 @@ int ln_boot_after_reset(struct ln_boot_state *state)
 int ln_boot_offer_candidate(struct ln_boot_state *state, uint8_t slot)
 {
     if (!state_valid(state) || slot > 1 || slot == state->confirmed_slot ||
-        state->attempt_pending) return 0;
+        state->attempt_pending || state->generation == UINT32_MAX) return 0;
     state->candidate_slot = slot;
     ++state->generation;
     return 1;
@@ -254,6 +267,7 @@ uint8_t ln_boot_select(const struct ln_boot_state *state, uint8_t valid_slots)
 int ln_boot_begin_attempt(struct ln_boot_state *state, uint8_t selected_slot)
 {
     if (!state_valid(state) || selected_slot > 1 || state->attempt_pending ||
+        state->generation == UINT32_MAX ||
         (selected_slot != state->candidate_slot && selected_slot != state->confirmed_slot)) return 0;
     if (state->attempts != UINT32_MAX) ++state->attempts;
     state->attempt_pending = (uint8_t)(selected_slot == state->candidate_slot);
@@ -266,6 +280,7 @@ int ln_boot_mark_healthy(struct ln_boot_state *state, uint8_t running_slot, uint
     if (!state_valid(state) || running_slot > 1 ||
         (readiness & LINNET_BOOT_HEALTH_ALL) != LINNET_BOOT_HEALTH_ALL) return 0;
     if (state->attempt_pending && running_slot == state->candidate_slot) {
+        if (state->generation == UINT32_MAX) return 0;
         state->confirmed_slot = running_slot;
         state->candidate_slot = LINNET_BOOT_NO_SLOT;
         state->attempt_pending = 0;

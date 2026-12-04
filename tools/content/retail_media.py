@@ -426,7 +426,8 @@ def images(root, *, artwork=False, dbids=None, render=True):
     database_stamp = (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
     data = _database_bytes(database, 64 * 1024 * 1024, database_stamp)
     at, end, count = _list(data, b'mhfd', b'mhli')
-    formats = {1009: (42, 30), 1015: (130, 88), 1024: (320, 240), 1036: (50, 41),
+    formats = {1031: (42, 42), 1027: (100, 100), 1032: (42, 37), 1023: (176, 132),
+               1009: (42, 30), 1015: (130, 88), 1024: (320, 240), 1036: (50, 41),
                1017: (56, 56), 1016: (140, 140), 1028: (100, 100), 1029: (200, 200)}
     from .host_cache import cache_base
     base = cache_base() / 'retail'
@@ -465,7 +466,7 @@ def images(root, *, artwork=False, dbids=None, render=True):
                     width, height = formats[format_id]
                     vertical, horizontal, image_h, image_w = struct.unpack_from('<4H', data, body + 28)
                     candidates.append((width * height, path, offset, length, width, height,
-                                       horizontal, vertical, image_w, image_h))
+                                       horizontal, vertical, image_w, image_h, format_id))
             child = next_child
         if candidates and (dbids is None or dbid in dbids):
             selected.append((order, key, dbid, title,
@@ -476,7 +477,7 @@ def images(root, *, artwork=False, dbids=None, render=True):
     with _ThumbnailReaders() as readers, ExitStack() as workers:
         encoder = None
         for order, key, dbid, title, candidates in selected:
-            for _, path, offset, length, width, height, x, y, iw, ih in candidates:
+            for _, path, offset, length, width, height, x, y, iw, ih, format_id in candidates:
                 info = file_info.get(path)
                 if info is None:
                     try:
@@ -497,6 +498,10 @@ def images(root, *, artwork=False, dbids=None, render=True):
                         pixels = readers.read(path, offset, width * height * 2)
                     except FileNotFoundError:
                         continue
+                    if format_id == 1023:  # Nano full-screen photos store RGB565 high byte first.
+                        swapped = bytearray(len(pixels))
+                        swapped[::2], swapped[1::2] = pixels[1::2], pixels[::2]
+                        pixels = swapped
                     image = Image.frombytes('RGB', (width, height), pixels, 'raw', 'BGR;16')
                     if 0 < iw <= width and 0 < ih <= height and x < iw and y < ih:
                         image = image.crop((x, y, iw, ih))

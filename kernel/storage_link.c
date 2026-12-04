@@ -31,6 +31,7 @@
 #endif
 static uint8_t ln_storage_restart_pending;
 int ln_storage_link_dispatch(const ln_link_frame*q,ln_link_frame*r,uint8_t *ln_storage_reply){
+    if(ln_storage_link_readonly(q,r,ln_storage_reply))return 1;
     if(q->command<80||q->command>98||q->flags||!q->sequence||q->length>1024||(q->length&&!q->payload))return 0;
     uint32_t generation=ln_recovery_generation();
     r->command=q->command;r->sequence=q->sequence;r->flags=3;r->payload=ln_storage_reply;r->length=8;
@@ -43,9 +44,7 @@ int ln_storage_link_dispatch(const ln_link_frame*q,ln_link_frame*r,uint8_t *ln_s
     if(q->command==87u&&ln_player_busy())return 1;
 #endif
     switch(q->command){
-    case 80:{
-        if(q->length)return 1;uint32_t words[24];ln_storage_state(words);
-        for(unsigned i=0;i<24;++i)ln_write_le32(ln_storage_reply+i*4,words[i]);r->length=96;break;}
+    case 80:case 95:return 1; /* Invalid observation arguments; valid reads returned above. */
     case 94:{
         uint32_t words[32],count=24u;
         if(!q->length)ln_ata_diagnostics(words);
@@ -112,20 +111,6 @@ int ln_storage_link_dispatch(const ln_link_frame*q,ln_link_frame*r,uint8_t *ln_s
 #endif
         else return 1;
         for(uint32_t i=0;i<count;++i)ln_write_le32(ln_storage_reply+i*4,words[i]);r->length=(uint16_t)(count*4u);break;}
-    case 95:{
-        if(q->length)return 1;struct ln_ata_info a;struct ln_block_info b;
-        ln_ata_snapshot(&a);ln_block_snapshot(&b);
-        for(uint32_t i=0;i<192u;++i)ln_storage_reply[i]=0;
-        uint32_t state=(!a.powered?0u:a.sleeping?2u:1u);
-        if(a.initializing||b.power_transition)state=3u;
-        uint32_t words[16]={0x4944454du,0,(uint32_t)a.sectors,(uint32_t)(a.sectors>>32),
-            a.media_kind,a.rotation_rpm,a.logical_sector_bytes,a.physical_sector_bytes,
-            a.capabilities,a.quirks,state,a.idle_timeout_us,a.wake_timeout_us,a.poweroffs,a.spinups,b.idle_failures};
-        for(uint32_t i=0;i<16u;++i)ln_write_le32(ln_storage_reply+i*4,words[i]);
-        for(uint32_t i=0;i<40u;++i)ln_storage_reply[64+i]=(uint8_t)a.model[i];
-        for(uint32_t i=0;i<20u;++i)ln_storage_reply[104+i]=(uint8_t)a.serial[i];
-        for(uint32_t i=0;i<8u;++i)ln_storage_reply[124+i]=(uint8_t)a.firmware[i];
-        r->length=192;break;}
     case 81:case 97:{
         if(q->length!=8)return 1;uint32_t offset=ln_read_le32(q->payload),n=ln_read_le32(q->payload+4);
         if(!n||n>1008||!ln_storage_read(q->command==81?LN_STORAGE_SCRATCH:LN_STORAGE_WORK,offset,ln_storage_reply+4,n))return 1;

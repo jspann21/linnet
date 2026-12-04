@@ -1,6 +1,7 @@
 """Linnet's native media library and device workspace."""
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -112,6 +113,7 @@ class MediaWindow(
             self.view = 'Albums'
         self.busy = False
         self.setup_instruction_dialog = None
+        self.nano_setup_stage_started = None
         self.link_connection = None
         self.closed = False
         self.cache_info = None
@@ -136,6 +138,9 @@ class MediaWindow(
         self.screens_controller = ScreensController(self)
         self.games_controller = GamesController(self)
         self.build()
+        self.nano_setup_timer = QTimer(self)
+        self.nano_setup_timer.setInterval(1000)
+        self.nano_setup_timer.timeout.connect(self.render_activity_status)
         self.setStyleSheet(Path(__file__).with_suffix('.qss').read_text(encoding='utf-8'))
         self.update_preparation()
         self.navigate('Music')
@@ -204,7 +209,8 @@ class MediaWindow(
         self.progress = QProgressBar(); self.progress.setTextVisible(False); self.progress.hide(); foot.addWidget(self.progress)
         self.status_row = box(horizontal=True, spacing=12)
         self._activity_message = 'Looking for your iPod…'
-        self.status = StatusLabel(self._activity_message); self.status_row.addWidget(self.status, 1)
+        self.status = StatusLabel(self._activity_message, overflow_text='Hover for details')
+        self.status_row.addWidget(self.status, 1)
         self.status_actions = QWidget(); actions = box(self.status_actions, horizontal=True, spacing=12)
         self.cancel_button = button('Stop', self.stop, 'quiet'); self.cancel_button.setToolTip('Stop after the current step finishes'); self.cancel_button.hide(); actions.addWidget(self.cancel_button)
         self.refresh_button = button('Refresh', self.refresh, 'quiet', 'refresh'); actions.addWidget(self.refresh_button)
@@ -326,9 +332,20 @@ class MediaWindow(
         self.operation_id += 1
         context = OperationContext(self.operation_id, tag,
             dict(self.identity) if self.identity and tag not in ('devices','hardware_report') and not tag.startswith('cache_') else None,
-            self.stop_event if tag in ('prepare', 'remove', 'restore', 'scan', 'plan', 'devices', 'hardware_report', 'apple_update', 'classic_install', 'apple_font_install') else None)
+            self.stop_event if tag in ('prepare', 'remove', 'restore', 'scan', 'plan', 'devices', 'hardware_report', 'apple_update', 'classic_install', 'nano_native_update', 'nano_native_repair', 'nano_native_recovery', 'nano_native_install', 'apple_font_install') else None)
         self.active_operation = context
         self.busy = True
+        if self._nano_operation():
+            self.nano_setup_stage_started = time.monotonic()
+            self.nano_setup_timer.start()
+        if tag in ('nano_native_install', 'nano_native_update', 'nano_native_repair'):
+            self.device_name.setText({'nano_native_install': 'Nano setup in progress',
+                                      'nano_native_update': 'Nano update in progress',
+                                      'nano_native_repair': 'Nano repair in progress'}[tag])
+            self.device_info.setText('Keep USB connected.')
+        elif tag == 'uninstall' and self.identity and self.identity.get('native_target_id') == 'nano4g-n58s':
+            self.device_name.setText('Removing Linnet from Nano')
+            self.device_info.setText('Keep USB connected.')
         self.stop_event.clear()
         self.progress.setRange(0, 0)
         self.progress.show()
@@ -355,19 +372,40 @@ class MediaWindow(
             self.events.done.emit(outcome)
         self.pool.submit(run)
 
+    def _nano_operation(self):
+        context = self.active_operation
+        return bool(self.busy and context and
+                    (context.tag in ('nano_native_install', 'nano_native_update', 'nano_native_repair') or
+                     context.tag == 'uninstall' and
+                     (getattr(context, 'identity', None) or {}).get('native_target_id') == 'nano4g-n58s'))
+
     @Slot(str)
     def show_progress(self, text):
+        # Byte/percentage details after the stage label are progress within
+        # one step; they must not restart its elapsed clock.
+        if (self._nano_operation() and
+                text.partition(':')[0] != self._activity_message.partition(':')[0]):
+            self.nano_setup_stage_started = time.monotonic()
         self._activity_message = text
         self.render_activity_status()
 
     def render_activity_status(self):
-        expanded = bool(self.page == 'iPod setup' and self.busy and self.active_operation
+        scanning = bool(self.page == 'iPod setup' and self.busy and self.active_operation
                         and self.active_operation.tag == 'scan')
+        nano_working = bool(self.page == 'iPod setup' and self._nano_operation()
+                            and self.setup_instruction_dialog is None)
+        expanded = scanning or nano_working
         self.status_row.setDirection(QBoxLayout.TopToBottom if expanded else QBoxLayout.LeftToRight)
         self.status_row.setAlignment(self.status_actions, Qt.AlignRight | Qt.AlignVCenter)
         self.status.setWordWrap(expanded)
-        self.status.set_message(self._activity_message +
-            ('\nLarge collections take longer, especially on the first read.' if expanded else ''))
+        message = self._activity_message
+        if nano_working and self.nano_setup_stage_started is not None:
+            seconds = max(0, int(time.monotonic() - self.nano_setup_stage_started))
+            message += f' · {seconds // 60}:{seconds % 60:02d} in this step'
+            self.install_detail.setText(message + '\nKeep USB connected.')
+            self.install_detail.show()
+        self.status.set_message(message +
+            ('\nLarge collections take longer, especially on the first read.' if scanning else ''))
 
     @Slot(object)
     def show_operation_stage(self, event):
@@ -413,7 +451,10 @@ class MediaWindow(
             return
         self.active_operation = None
         tag, result, error = context.tag, outcome.value, outcome.error
-        if tag in ('classic_install', 'uninstall'):
+        if tag in ('nano_native_install', 'nano_native_update', 'nano_native_repair', 'uninstall'):
+            self.nano_setup_timer.stop()
+            self.nano_setup_stage_started = None
+        if tag in ('classic_install', 'nano_native_install', 'uninstall'):
             self.close_setup_instruction()
         self.busy = False
         self.render_activity_status()
@@ -452,7 +493,7 @@ class MediaWindow(
             self.show_progress(message); self.refresh()
             return
         if tag == 'classic_install' and outcome.status == 'cancelled':
-            self.show_progress(error or 'Classic setup stopped before bootloader installation.')
+            self.show_progress(error or 'iPod setup stopped at a verified boundary.')
             return
         if tag == 'apple_font_install' and outcome.status == 'cancelled':
             self.show_progress('Apple font download stopped. The iPod font was not changed.')
@@ -481,6 +522,10 @@ class MediaWindow(
             'trash': self._complete_trash, 'setup': self._complete_setup,
             'uninstall_trash': self._complete_uninstall_trash,
             'uninstall': self._complete_uninstall, 'uninstall_setup': self._complete_uninstall_setup,
+            'nano_native_update': self._complete_nano_setup,
+            'nano_native_repair': self._complete_nano_setup,
+            'nano_native_recovery': self._complete_nano_setup,
+            'nano_native_install': self._complete_nano_setup,
             'link_setup': self._complete_link_setup,
             'prepare': self._complete_prepare, 'eject': self._complete_eject,
             'device_details': self._complete_device_details,
@@ -513,6 +558,10 @@ class MediaWindow(
             self.update_controls()
 
     def _complete_error(self, tag, error, error_type=''):
+        native_removal = bool(tag == 'uninstall' and error_type != 'AppleStoragePending' and
+                              self.identity and self.identity.get('native_target_id') == 'nano4g-n58s')
+        native_software_failure = {'nano_native_install': 'installation',
+                                   'nano_native_update': 'update', 'nano_native_repair': 'repair'}.get(tag)
         if tag == 'uninstall' and error_type == 'AppleStoragePending':
             # The saved identity belongs to the ejected Linnet connection. Do
             # not leave removal enabled against its old disk serial or volume.
@@ -537,11 +586,19 @@ class MediaWindow(
             self.game_read_failed = error_type=='GameCatalogueRecovery' or 'game selection is damaged' in error.casefold()
             self.games_status.setText('Game settings are damaged. Use Replace damaged game settings to choose a new selection.'
                                       if self.game_read_failed else 'Could not read game settings. Refresh or choose the iPod again.')
-        if (tag in ('scan', 'devices', 'link_setup', 'link_disk', 'uninstall') and
+        if ((tag in ('scan', 'devices', 'link_setup', 'link_disk', 'uninstall') or native_software_failure) and
                 error_type != 'AppleStoragePending'):
             self.transition_device(None)
             self.device_name.setText('Connection needs checking')
             self.device_info.setText('Connection needs checking · choose Refresh or Choose iPod')
+            if native_removal:
+                self.native_removal_failure = True
+                self.device_name.setText('Nano removal stopped')
+                self.device_info.setText('Keep USB connected. Saved recovery files are retained.')
+            elif native_software_failure:
+                self.native_software_failure = native_software_failure
+                self.device_name.setText('Nano '+native_software_failure+' stopped')
+                self.device_info.setText('Keep USB connected. The saved operation has not been repeated.')
             self.update_controls()
         if tag in ('setup', 'uninstall_setup', 'devices', 'scan'):
             self.setup_progress.hide()
@@ -554,13 +611,15 @@ class MediaWindow(
 
     @Slot(object)
     def show_setup_instruction(self, event):
-        if not self.busy or not self.active_operation or self.active_operation.tag not in ('classic_install', 'uninstall'):
+        if not self.busy or not self.active_operation or self.active_operation.tag not in ('classic_install', 'nano_native_install', 'uninstall'):
             return
         removing = self.active_operation.tag == 'uninstall'
         if event.get('action') in ('hold','release','apple-disk'):
             if self.setup_instruction_dialog is None:
                 dialog = SetupInstructionDialog(self)
-                dialog.setWindowTitle('Finish removing Linnet' if removing else 'Connect your Classic for installation')
+                dialog.setWindowTitle('Finish removing Linnet' if removing else
+                    'Connect your Nano for installation' if self.active_operation.tag == 'nano_native_install' else
+                    'Connect your Classic for installation')
                 dialog.setWindowFlag(Qt.WindowCloseButtonHint, False)
                 dialog.setWindowModality(Qt.WindowModal)
                 dialog.setMinimumWidth(480)

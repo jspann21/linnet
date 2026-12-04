@@ -12,4 +12,8 @@ const char *ln_preferences_status(void);
 bool ln_preferences_editable(void);
 bool ln_preferences_timeout_adjust(int32_t direction);
 const char *ln_preferences_timeout_label(void);
+/* Optional target presentation setting. A missing capability adds no row. */
+bool ln_preferences_rotation_supported(void);
+const char *ln_preferences_rotation_label(void);
+bool ln_preferences_rotation_toggle(void);
 #endif

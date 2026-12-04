@@ -302,7 +302,7 @@ def _seed_imported_music(root, cache, rows, *, cache_scope=None):
 
 def _prepare_audio(root, cache, skipped, ffprobe, checkpoint, progress, report,
                    aac_recovery, flac_recovery, record, stage_progress=lambda fraction: None,
-                   force=False, cancelled=lambda: False, audio_journal=None, cache_scope=None):
+                   force=False, cancelled=lambda: False, audio_journal=None, cache_scope=None, target_id=None):
     from . import SourceError
     from .aac_index import prepare_file as prepare_aac
     from .flac_index import prepare_file as prepare_flac
@@ -310,7 +310,7 @@ def _prepare_audio(root, cache, skipped, ffprobe, checkpoint, progress, report,
     checkpoint()
     next_check = time.monotonic() + 0.05
     pending = []
-    for folder in source_folders(root, 'Music'):
+    for folder in source_folders(root, 'Music', target_id=target_id):
         for path in folder.rglob('*'):
             if time.monotonic() >= next_check:
                 checkpoint()

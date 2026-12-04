@@ -17,7 +17,7 @@ import uuid
 import zlib
 
 from .guard import guarded_path, guard_volume, require_same_target
-from .inventory import extensions
+from .inventory import allows_apple_media, extensions
 
 ROW_COUNT = 28
 ROW_BYTES = 35
@@ -31,7 +31,9 @@ def _size(value):
         value /= 1024
 
 
-def _device_serial(root):
+def _device_serial(root, target):
+    if not allows_apple_media(target):
+        return None
     from tools.inspect.retail_device import _sysinfo
     path = root / "iPod_Control" / "Device" / "SysInfo"
     guarded_path(path, root)
@@ -42,8 +44,10 @@ def _device_serial(root):
     return value if re.fullmatch(r"[A-Z0-9]{6,16}", value) else None
 
 
-def _apple_name(root):
+def _apple_name(root, target):
     """Read the master playlist name from a bounded Apple database, if present."""
+    if not allows_apple_media(target):
+        return None
     from .publish import _bounded
     from .retail_media import _record, _u32
     path = root / "iPod_Control" / "iTunes" / "iTunesDB"
@@ -123,13 +127,13 @@ def _category_bytes(root):
 
 def make_record(identity, *, ipod_name=None):
     root = Path(identity["root"]).resolve(strict=True)
-    name = ipod_name if ipod_name is not None else _apple_name(root) or identity.get("volume_label")
+    name = ipod_name if ipod_name is not None else _apple_name(root, identity.get("target_id")) or identity.get("volume_label")
     usage = shutil.disk_usage(root)
     by_kind = _category_bytes(root)
     used = usage.total - usage.free
     categorized = sum(by_kind.values())
     other = max(0, used - categorized)
-    serial = _device_serial(root) or identity.get("linnet_usb_serial") or identity["disk_serial"]
+    serial = _device_serial(root, identity.get("target_id")) or identity.get("linnet_usb_serial") or identity["disk_serial"]
     model = identity.get("model_number") or identity.get("regulatory_model") or "Unknown"
     def detail(label, value, *, truncate=False):
         if value is None or value == "":
@@ -228,12 +232,12 @@ def publish(identity, verify):
 def read_details(identity, verify):
     """Read the same facts for Media Manager without writing to the iPod."""
     current = verify(identity)
-    name = _apple_name(Path(current["root"]).resolve(strict=True)) or current.get("volume_label") or "Unnamed iPod"
+    name = _apple_name(Path(current["root"]).resolve(strict=True), current.get("target_id")) or current.get("volume_label") or "Unnamed iPod"
     data = make_record(current, ipod_name=name)
     rows = [data[16 + i * ROW_BYTES:16 + (i + 1) * ROW_BYTES].split(b"\0", 1)[0].decode("ascii")
             for i in range(data[5])]
     rows[-1] = rows[-1].replace("Synced", "Read", 1)
-    serial = _device_serial(Path(current['root']))
+    serial = _device_serial(Path(current['root']), current.get('target_id'))
     if not serial and str(current.get('usb_vid_pid', '')).startswith('05AC:'):
         candidate = current.get('disk_serial', '')
         if re.fullmatch(r'[A-Z0-9]{6,16}', candidate) and candidate != current.get('linnet_usb_serial'):

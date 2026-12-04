@@ -2,6 +2,26 @@
 #include "ui/runtime/ui.h"
 #include "linnet_menu_definition.h"
 #include "linnet_scene_ids.h"
+enum { LN_UI_FRAME_PIXELS=LINNET_UI_WIDTH*LINNET_UI_HEIGHT };
+#if defined(LINNET_TARGET_NANO4G_N58S) && defined(LINNET_IMAGE_OS)
+#define LN_UI_ROTATING_VIEWPORT 1
+_Static_assert(LINNET_UI_WIDTH==240u&&LINNET_UI_HEIGHT==320u,"N58 base geometry");
+static uint32_t viewport_width=240u,viewport_height=320u,viewport_revision;
+static uint32_t viewport_epoch=1,viewport_marked,viewport_drawn;
+static struct ln_ui_scene viewport_scenes[LINNET_UI_MAX_SCENES];
+static struct ln_ui_node viewport_nodes[2048];
+#undef LINNET_UI_WIDTH
+#undef LINNET_UI_HEIGHT
+#define LINNET_UI_WIDTH viewport_width
+#define LINNET_UI_HEIGHT viewport_height
+static bool viewport_sync(bool force);
+#else
+#define LN_UI_ROTATING_VIEWPORT 0
+#endif
+__attribute__((weak)) bool ln_ui_viewport_request(uint32_t *w,uint32_t *h,uint32_t *r){(void)w;(void)h;(void)r;return false;}
+__attribute__((weak)) bool ln_ui_viewport_commit(uint32_t revision){(void)revision;return false;}
+__attribute__((weak)) bool ln_ui_canvas_rotatable(ln_ui_canvas_fn canvas){(void)canvas;return false;}
+void ln_ui_viewport_size(uint32_t *width,uint32_t *height){if(width)*width=LINNET_UI_WIDTH;if(height)*height=LINNET_UI_HEIGHT;}
 #define UI_X(value) ((int32_t)((value)*LINNET_UI_WIDTH/220u))
 #define UI_Y(value) ((int32_t)((value)*LINNET_UI_HEIGHT/176u))
 static uint32_t session_theme=UINT32_MAX,active_theme;
@@ -69,11 +89,30 @@ static bool album_colors_valid;
 __attribute__((weak)) const struct ln_ui_asset *ln_ui_now_playing_art(uint32_t *revision){*revision=0;return 0;}
 __attribute__((weak)) const struct ln_ui_asset *ln_ui_now_playing_art_sized(uint32_t *revision,uint32_t side){(void)side;return ln_ui_now_playing_art(revision);}
 __attribute__((weak)) bool ln_ui_now_playing_art_loading(void){return false;}
-uint16_t ln_ui_color(uint32_t value){return value>=LN_UI_COLOR_TOKEN&&value<LN_UI_COLOR_TOKEN+LN_UI_COLOR_COUNT?((ln_ui_themes[active_theme].flags&LN_UI_THEME_ALBUM_ART)&&album_colors_valid?album_colors[value-LN_UI_COLOR_TOKEN]:ln_ui_themes[active_theme].colors[value-LN_UI_COLOR_TOKEN]):(uint16_t)value;}
+static const uint16_t *album_fallback_colors(void){
+#if defined(LINNET_TARGET_NANO4G_N58S)
+    return ln_ui_themes[ln_ui_default_theme].colors;
+#else
+    return ln_ui_themes[active_theme].colors;
+#endif
+}
+uint16_t ln_ui_color(uint32_t value){
+    if(value<LN_UI_COLOR_TOKEN||value>=LN_UI_COLOR_TOKEN+LN_UI_COLOR_COUNT)return (uint16_t)value;
+    const struct ln_ui_theme *theme=&ln_ui_themes[active_theme];
+    const uint16_t *colors=theme->colors;
+    if(theme->flags&LN_UI_THEME_ALBUM_ART)
+        colors=album_colors_valid?album_colors:album_fallback_colors();
+    return colors[value-LN_UI_COLOR_TOKEN];
+}
 static void theme_sync(void){
-    uint32_t next=ln_ui_theme_index();if(theme_ready&&next==active_theme)return;
-    active_theme=next;ln_ui_scenes=ln_ui_themes[active_theme].scenes;
-    ln_ui_font=apple_font_ready&&(ln_ui_themes[active_theme].flags&LN_UI_THEME_APPLE_FONT)?apple_font:*ln_ui_themes[active_theme].font;theme_ready=true;
+    uint32_t next=ln_ui_theme_index();bool changed=!theme_ready||next!=active_theme;
+    if(changed){
+        active_theme=next;ln_ui_scenes=ln_ui_themes[active_theme].scenes;
+        ln_ui_font=apple_font_ready&&(ln_ui_themes[active_theme].flags&LN_UI_THEME_APPLE_FONT)?apple_font:*ln_ui_themes[active_theme].font;theme_ready=true;
+    }
+#if LN_UI_ROTATING_VIEWPORT
+    (void)viewport_sync(changed);
+#endif
 }
 static uint32_t layout(void){return ln_ui_themes[active_theme].layout;}
 static bool classic_layout(void){return layout()==LN_UI_LAYOUT_IPOD_CLASSIC||layout()==LN_UI_LAYOUT_CLASSIC_SPLIT;}
@@ -203,7 +242,74 @@ static int32_t min(int32_t a,int32_t b){return a<b?a:b;}
 static int32_t max(int32_t a,int32_t b){return a>b?a:b;}
 static struct rect intersect(struct rect a,struct rect b){int32_t x=max(a.x,b.x),y=max(a.y,b.y),r=min(a.x+a.w,b.x+b.w),d=min(a.y+a.h,b.y+b.h);return(struct rect){x,y,max(0,r-x),max(0,d-y)};}
 static struct rect bounds(const struct ln_ui_node*n){return(struct rect){n->x,n->y,n->w,n->h};}
+#if LN_UI_ROTATING_VIEWPORT
+static struct rect screen={0,0,240,320};
+static bool viewport_sync(bool force){
+    uint32_t w,h,revision;
+    if(!ln_ui_viewport_request(&w,&h,&revision)||revision>3u||
+       !((w==240u&&h==320u)||(w==320u&&h==240u))||
+       ((revision&1u)!=(w==320u)))return false;
+    if(!force&&w==viewport_width&&h==viewport_height&&revision==viewport_revision)return true;
+    const struct ln_ui_scene *source=ln_ui_themes[active_theme].scenes;
+    if(w==320u){
+        if(!source||ln_ui_scene_count>LINNET_UI_MAX_SCENES||ln_ui_scene_count>64u)return false;
+        unsigned total=0;
+        for(unsigned s=0;s<ln_ui_scene_count;s++){
+            const struct ln_ui_scene *scene=source+s;
+            if(scene->count>2048u-total||(!scene->nodes&&scene->count))return false;
+            for(unsigned n=0;n<scene->count;n++){
+                const struct ln_ui_node *node=scene->nodes+n;
+#ifndef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+                if(node->canvas&&(ln_ui_enabled_scenes&(UINT64_C(1)<<s))&&!ln_ui_canvas_rotatable(node->canvas))return false;
+#endif
+                if(node->x<-1048576||node->x>1048576||node->y<-1048576||node->y>1048576||
+                   node->w<0||node->w>1048576||node->h<0||node->h>1048576)return false;
+            }
+            total+=scene->count;
+        }
+        unsigned at=0;
+        for(unsigned s=0;s<ln_ui_scene_count;s++){
+            viewport_scenes[s]=source[s];viewport_scenes[s].nodes=viewport_nodes+at;
+            for(unsigned n=0;n<source[s].count;n++){
+                const struct ln_ui_node *in=source[s].nodes+n;struct ln_ui_node *out=viewport_nodes+at++;
+                *out=*in;out->x=in->x*4/3;out->y=in->y*3/4;
+                out->w=(in->x+in->w)*4/3-out->x;out->h=(in->y+in->h)*3/4-out->y;
+                if(in->kind==LN_UI_MENU||in->kind==LN_UI_VIRTUAL_LIST||in->kind==LN_UI_GRID)
+                    out->flags&=63u; /* Recompute visible rows at native font size. */
+            }
+        }
+        ln_ui_scenes=viewport_scenes;
+    }else ln_ui_scenes=source;
+    viewport_width=w;viewport_height=h;viewport_revision=revision;
+    screen=(struct rect){0,0,(int32_t)w,(int32_t)h};viewport_epoch++;
+    return true;
+}
+static bool viewport_damage(struct ln_ui_state *s){
+    if(viewport_drawn==viewport_epoch)return false;
+    s->dirty|=1u;
+    if(viewport_marked!=viewport_epoch){s->scene_epoch++;viewport_marked=viewport_epoch;}
+    return true;
+}
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+/* Existing canvas modules draw with the native portrait stride. Give them
+ * that surface even when the shell is laid out on a landscape framebuffer. */
+static void draw_portrait_canvas(ln_ui_canvas_fn draw,const struct ln_ui_canvas_context *c){
+    static uint16_t portrait[320][240] __attribute__((section(".player_canvas"),aligned(32)));
+    int left=c->clip_x*3/4,top=c->clip_y*4/3;
+    int right=(c->clip_x+c->clip_w-1)*3/4+1,bottom=(c->clip_y+c->clip_h-1)*4/3+1;
+    struct ln_ui_canvas_context native={&portrait[0][0],c->x*3/4,c->y*4/3,
+        (c->x+c->w)*3/4-c->x*3/4,(c->y+c->h)*4/3-c->y*4/3,
+        left,top,right-left,bottom-top,c->frame,c->fg,c->bg};
+    for(int y=top;y<bottom;y++)for(int x=left;x<right;x++)portrait[y][x]=c->bg;
+    draw(&native);
+    for(int y=c->clip_y;y<c->clip_y+c->clip_h;y++)
+        for(int x=c->clip_x;x<c->clip_x+c->clip_w;x++)
+            c->pixels[y*320+x]=portrait[y*4/3][x*3/4];
+}
+#endif
+#else
 static const struct rect screen={0,0,(int32_t)LINNET_UI_WIDTH,(int32_t)LINNET_UI_HEIGHT};
+#endif
 /* Bounded shift/subtract quotient; ARM7 has no hardware divide. Small layout
  * operands avoid walking all 32 bits, with no compiler division runtime. */
 static uint32_t divide(uint32_t numerator,uint32_t denominator){
@@ -313,6 +419,27 @@ static union {
 } content;
 } ui_workspace;
 #define content (ui_workspace.content)
+#if defined(LINNET_TARGET_NANO4G_N58S)
+static void album_nano_colors(struct album_rgb cover,uint16_t *out){
+    /* Cover hue tints the menu surfaces. A narrow lightness range keeps the
+     * Nano's full-screen canvas consistent between dark and light covers. */
+    uint16_t cover_color=album_pack(cover);
+    uint16_t base=album_lerp(0xffffu,cover_color,24u);
+    uint16_t panel=album_lerp(0xffffu,cover_color,48u);
+    uint32_t peak=(uint32_t)max((int32_t)cover.r,max((int32_t)cover.g,(int32_t)cover.b));
+    if(!peak)peak=1u;
+    /* Keep selected white text readable even for a very light cover. */
+    uint16_t accent=album_pack((struct album_rgb){
+        divide(cover.r*112u,peak),divide(cover.g*112u,peak),divide(cover.b*112u,peak)});
+    uint16_t ink=0x2188u,muted=0x4a6au;
+    out[LN_UI_BACKGROUND]=base;out[LN_UI_FOREGROUND]=ink;out[LN_UI_ACCENT]=accent;
+    out[LN_UI_PANEL]=panel;out[LN_UI_MUTED]=muted;
+    out[LN_UI_SELECTION_BG]=accent;out[LN_UI_SELECTION_FG]=0xffffu;
+    out[LN_UI_STATUS_BG]=panel;out[LN_UI_STATUS_FG]=ink;
+    out[LN_UI_BORDER]=album_lerp(panel,accent,80u);
+    out[LN_UI_ARTWORK_BG]=panel;out[LN_UI_ARTWORK_FG]=accent;out[LN_UI_BATTERY]=accent;
+}
+#endif
 static void album_extract(const struct ln_ui_asset*a,uint16_t*out){
     /* Static workspace avoids placing 8 KiB on the device's runtime stack. */
     uint16_t *histogram=ui_workspace.histogram;
@@ -327,7 +454,11 @@ static void album_extract(const struct ln_ui_asset*a,uint16_t*out){
         uint32_t score=album_score(i,histogram[i]);if(score>best){best=score;dominant=i;}
     }
     if(!best)dominant=fallback;
-    struct album_rgb bg=album_average(a,dominant);uint32_t bg_luma=album_luma(bg);
+    struct album_rgb bg=album_average(a,dominant);
+#if defined(LINNET_TARGET_NANO4G_N58S)
+    album_nano_colors(bg,out);
+#else
+    uint32_t bg_luma=album_luma(bg);
     uint32_t accent=UINT32_MAX;best=0;
     for(uint32_t i=0;i<4096u;++i){
         if(!histogram[i]||i==dominant)continue;
@@ -356,6 +487,7 @@ static void album_extract(const struct ln_ui_asset*a,uint16_t*out){
     out[LN_UI_STATUS_BG]=base;out[LN_UI_STATUS_FG]=ink;
     out[LN_UI_BORDER]=album_lerp(base,ink,64u);
     out[LN_UI_ARTWORK_BG]=panel;out[LN_UI_ARTWORK_FG]=ink;out[LN_UI_BATTERY]=ink;
+#endif
     content.valid=false;
 }
 uint32_t ln_ui_palette_tick(struct ln_ui_state*s,uint32_t now){
@@ -367,7 +499,8 @@ uint32_t ln_ui_palette_tick(struct ln_ui_state*s,uint32_t now){
     bool entered=album_theme!=active_theme;
     if(entered){
         album_theme=active_theme;album_colors_valid=true;album_fading=false;
-        for(uint32_t i=0;i<LN_UI_COLOR_COUNT;++i)album_colors[i]=ln_ui_themes[active_theme].colors[i];
+        const uint16_t *fallback=album_fallback_colors();
+        for(uint32_t i=0;i<LN_UI_COLOR_COUNT;++i)album_colors[i]=fallback[i];
     }
     bool changed_art=entered||revision!=album_revision;
     if(changed_art){
@@ -381,7 +514,8 @@ uint32_t ln_ui_palette_tick(struct ln_ui_state*s,uint32_t now){
     bool missing_expired=album_waiting&&now-album_missing_at>=1000000u;
     if((changed_art&&!album_waiting)||missing_expired){
         album_waiting=false;
-        for(uint32_t i=0;i<LN_UI_COLOR_COUNT;++i){album_from[i]=album_colors[i];album_target[i]=ln_ui_themes[active_theme].colors[i];}
+        const uint16_t *fallback=album_fallback_colors();
+        for(uint32_t i=0;i<LN_UI_COLOR_COUNT;++i){album_from[i]=album_colors[i];album_target[i]=fallback[i];}
         if(a&&a->pixels&&a->width&&a->height&&a->width<=LINNET_UI_WIDTH&&a->height<=LINNET_UI_HEIGHT)album_extract(a,album_target);
         album_started=now;album_fading=false;
         for(uint32_t i=0;i<LN_UI_COLOR_COUNT;++i)if(album_from[i]!=album_target[i])album_fading=true;
@@ -849,11 +983,19 @@ static void time_label(char out[6]){
 }
 static void battery(struct painter*p,int32_t x,int32_t y,uint16_t ink){
     uint32_t status=ln_ui_battery_status();
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    /* A USB cable can supply power without charging the cell. */
+    bool show_plug=status!=UINT32_MAX&&(status&512u)&&!(status&256u);
+#endif
     if(layout()==LN_UI_LAYOUT_IPOD_PHOTO){
         uint32_t level=status==UINT32_MAX?0u:min(status&255u,100u),width=level*21u/100u;
         if(level&&level<20u)width=max(6,(int32_t)width);
         const uint8_t*external=(status!=UINT32_MAX&&(status&256u))?photo_battery_charging:
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+            show_plug?photo_battery_charged:0;
+#else
             (status!=UINT32_MAX&&(status&512u)&&level==100u)?photo_battery_charged:0;
+#endif
         struct rect r=intersect((struct rect){x,y,25,12},p->clip);
         for(int32_t yy=r.y;yy<r.y+r.h;++yy)for(int32_t xx=r.x;xx<r.x+r.w;++xx){
             uint32_t dx=(uint32_t)(xx-x),dy=(uint32_t)(yy-y),i=dy*25u+dx;
@@ -874,7 +1016,11 @@ static void battery(struct painter*p,int32_t x,int32_t y,uint16_t ink){
         uint16_t charge_color=classic_layout()&&!monochrome&&(status&255u)<20u?0xe986u:color(LN_UI_BATTERY);
         if(monochrome)fill(p,charge,charge_color);
         else gradient(p,charge,mix(charge_color,color(LN_UI_BACKGROUND),130),charge_color);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+        if(show_plug){
+#else
         if(classic_layout()&&(status&512u)&&(status&255u)==100u){
+#endif
             fill(p,(struct rect){x+10,y+3,3,6},ink);
             fill(p,(struct rect){x+8,y+2,2,4},ink);
             fill(p,(struct rect){x+13,y+2,2,4},ink);
@@ -890,7 +1036,16 @@ static void vertical_battery(struct painter*p,int32_t x,int32_t y,uint16_t ink){
     if(status!=UINT32_MAX&&(status&255u)<=100u){
         int32_t level=(int32_t)((status&255u)*19u/100u);
         gradient(p,(struct rect){x+2,y+23-level,7,level},mix(color(LN_UI_BATTERY),color(LN_UI_BACKGROUND),130),color(LN_UI_BATTERY));
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+        if(status&256u)symbol_mask(p,x,y+8,11,11,symbol_bolt,ink);
+        else if(status&512u){
+            fill(p,(struct rect){x+4,y+10,3,8},ink);
+            fill(p,(struct rect){x+2,y+9,2,5},ink);
+            fill(p,(struct rect){x+7,y+9,2,5},ink);
+        }
+#else
         if(status&(256u|512u))symbol_mask(p,x,y+8,11,11,symbol_bolt,ink);
+#endif
     }else fill(p,(struct rect){x+3,y+13,5,1},ink);
 }
 /* All preview paths use the host-authored Home menu edge. */
@@ -949,6 +1104,10 @@ static void chrome(struct painter*p,struct ln_ui_state*s){
 }
 static uint32_t battery_signature(void){
     uint32_t status=ln_ui_battery_status(),level=status&255u,style=layout();
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    /* A charger can stop or resume at the same measured level. */
+    return status&1023u;
+#endif
     /* Track visible pixels rather than percentage noise within one icon
      * column. The full-width Minimal bar still needs every percentage. */
     if(style==LN_UI_LAYOUT_MINIMAL)return status&1023u;
@@ -979,9 +1138,12 @@ static const struct ln_ui_asset*preview_art;
 static uint32_t preview_revision;
 bool ln_ui_status_refresh(struct ln_ui_state*s){
     if(!s)return false;theme_sync();bool preview_changed=false;
+#if LN_UI_ROTATING_VIEWPORT
+    preview_changed=viewport_damage(s);
+#endif
     if(classic_layout()&&s->scene==LN_UI_SCENE_HOME){
         uint32_t revision;const struct ln_ui_asset*art=ln_ui_now_playing_art(&revision);
-        preview_changed=preview_owner!=s||preview_art!=art||preview_revision!=revision;
+        preview_changed|=preview_owner!=s||preview_art!=art||preview_revision!=revision;
         if(preview_changed)s->dirty|=64u;
         preview_owner=s;preview_art=art;preview_revision=revision;
     }else preview_owner=0;
@@ -1231,7 +1393,12 @@ static void draw_node(struct painter*p,const struct ln_ui_node*n,struct ln_ui_st
         else text(p,n->x+7,n->y+7,node_text?node_text:"Preview",fg);break;}
     case LN_UI_CANVAS_SURFACE:{
         if(!n->canvas||!(n->flags&LN_UI_CANVAS_OPAQUE))fill(p,bounds(n),bg);
-        if(n->canvas){const struct ln_ui_canvas_context context={p->pixels,n->x,n->y,n->w,n->h,p->clip.x,p->clip.y,p->clip.w,p->clip.h,s->animation,fg,bg};n->canvas(&context);}
+        if(n->canvas){const struct ln_ui_canvas_context context={p->pixels,n->x,n->y,n->w,n->h,p->clip.x,p->clip.y,p->clip.w,p->clip.h,s->animation,fg,bg};
+#if LN_UI_ROTATING_VIEWPORT && defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE)
+            if(viewport_width==320u&&!ln_ui_canvas_rotatable(n->canvas))draw_portrait_canvas(n->canvas,&context);
+            else
+#endif
+            n->canvas(&context);}
         else {border(p,bounds(n),fg);text(p,n->x+7,n->y+7,node_text,fg);}
         break;}
     default:break;
@@ -1324,13 +1491,16 @@ static void pixel_copy(uint16_t *to,const uint16_t *from,uint32_t pixels){
 static uint16_t video_overlay_pixels[LINNET_UI_WIDTH*VIDEO_OVERLAY_ROWS]
     __attribute__((section(".video_overlay"),aligned(32)));
 #define VIDEO_OVERLAY_FOOTER (VIDEO_OVERLAY_TOP*LINNET_UI_WIDTH)
+#elif LN_UI_ROTATING_VIEWPORT
+static uint16_t video_overlay_pixels[LN_UI_FRAME_PIXELS] __attribute__((section(".video_overlay"),aligned(32)));
+#define VIDEO_OVERLAY_FOOTER (bottom*LINNET_UI_WIDTH)
 #else
 #define video_overlay_pixels video_overlay.pixels
 #define VIDEO_OVERLAY_FOOTER (bottom*LINNET_UI_WIDTH)
 #endif
 static struct {
-#if LINNET_TARGET_NUMBER != 98
-    uint16_t pixels[LINNET_UI_WIDTH*LINNET_UI_HEIGHT];
+#if LINNET_TARGET_NUMBER != 98 && !LN_UI_ROTATING_VIEWPORT
+    uint16_t pixels[LN_UI_FRAME_PIXELS];
 #endif
     uint16_t colors[LN_UI_COLOR_COUNT];
     uint32_t scene,epoch,theme,battery,playback,minute,progress,top,bottom;
@@ -1666,6 +1836,10 @@ static void paint_scrolling(struct ln_ui_state*s,uint16_t*pixels,const struct ln
     }
 }
 void ln_ui_render(struct ln_ui_state*s,uint16_t*pixels,ln_ui_damage_fn damage){if(!s||!pixels)return;theme_sync();if(s->drawn_theme!=active_theme){s->dirty|=1u;++s->scene_epoch;}
+#if LN_UI_ROTATING_VIEWPORT
+    (void)viewport_damage(s);
+    if(!ln_ui_viewport_commit(viewport_revision))return;
+#endif
     (void)ln_ui_first_visible(s);(void)ln_ui_status_refresh(s);if(!s->dirty)return;
     if(s->rendered&&!(s->dirty&1u)){if(s->selected==s->drawn_selected)s->dirty&=~2u;if(((s->hold?1u:0u)|(s->headphones?2u:0u))==s->drawn_flags&&status_signature()==s->drawn_status)s->dirty&=~4u;if(!s->dirty)return;}
     uint32_t painted_before=s->painted_pixels,render_dirty=s->dirty,visible_before=s->visible_items;bool cached_selection=false;const struct ln_ui_scene*c=scene(s);s->visible_items=0;
@@ -1708,6 +1882,9 @@ void ln_ui_render(struct ln_ui_state*s,uint16_t*pixels,ln_ui_damage_fn damage){i
     if(cached_selection&&content.valid&&content.owner==s&&content.scene==s->scene&&content.epoch==s->scene_epoch)content.selected=s->selected;
     else content_save(s);
     s->drawn_first=ln_ui_first_visible(s);s->drawn_status=status_signature();s->drawn_theme=active_theme;s->drawn_scene=s->scene;s->drawn_selected=s->selected;s->drawn_flags=(s->hold?1u:0u)|(s->headphones?2u:0u);s->dirty=0;s->rendered=true;if(s->painted_pixels!=painted_before)++s->paint_count;
+#if LN_UI_ROTATING_VIEWPORT
+    viewport_drawn=viewport_epoch;
+#endif
 }
 void ln_ui_animate(struct ln_ui_state*s,uint16_t*pixels,uint32_t frame,ln_ui_damage_fn damage){if(!s)return;if(s->animation!=frame){s->animation=frame;const struct ln_ui_scene*c=scene(s);if(c)for(uint32_t i=0;i<c->count&&i<1024u;++i)if(c->nodes[i].deps&4u){s->dirty|=8u;break;}}ln_ui_render(s,pixels,damage);}
 uint32_t ln_ui_take_action(struct ln_ui_state*s){if(!s)return UINT32_MAX;uint32_t action=s->action;s->action=UINT32_MAX;return action;}

@@ -8,6 +8,9 @@
 .global __aeabi_memcpy8
 .global __aeabi_memcpy
 .type ln_memory_copy,%function
+.type __aeabi_memcpy4,%function
+.type __aeabi_memcpy8,%function
+.type __aeabi_memcpy,%function
 ln_memory_copy:
 __aeabi_memcpy4:
 __aeabi_memcpy8:
@@ -114,6 +117,9 @@ __aeabi_memcpy:
 .global __aeabi_memclr8
 .global __aeabi_memclr
 .type ln_memory_clear,%function
+.type __aeabi_memclr4,%function
+.type __aeabi_memclr8,%function
+.type __aeabi_memclr,%function
 ln_memory_clear:
 __aeabi_memclr4:
 __aeabi_memclr8:
@@ -206,3 +212,17 @@ __aeabi_uwrite4:
     strb r2, [r1, #3]
     bx lr
 .size __aeabi_uwrite4, .-__aeabi_uwrite4
+
+/* Low 64 bits of r1:r0 * r3:r2. Thumb-1 callers use ARM interworking
+ * instead of a compiler library; all registers touched are EABI scratch. */
+.section .text.__aeabi_lmul,"ax",%progbits
+.global __aeabi_lmul
+.type __aeabi_lmul,%function
+__aeabi_lmul:
+    mov r12, r0
+    mul r3, r12, r3
+    mla r3, r2, r1, r3
+    umull r0, r1, r12, r2
+    add r1, r1, r3
+    bx lr
+.size __aeabi_lmul, .-__aeabi_lmul

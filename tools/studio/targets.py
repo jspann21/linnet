@@ -18,12 +18,13 @@ REQUIRED_KEYS = {
     "cop_display", "entry_address", "load_address", "mailbox_address",
     "mailbox_bytes", "retail", "installer", "resources",
 }
-OPTIONAL_KEYS = {"ui", "hal_family", "audio_codec", "idle_clock_hz", "active_clock_hz", "native_video", "game_presentation", "presentation_policy", "video_start_audio_frames",
-                 "sdram_address", "build_enabled", "bringup_blocker", "presentation_profile", "runtime_policy", "native_storage", "h264_decoder", "mpeg4_decoder", "video_catalog_cache", "coverflow_cache", "boot_size_optimization"}
-RUNTIME_POLICIES = {"display_pipeline", "audio_render_reserve", "music_browse_index", "extended_sound", "resident_monitor"}
-PRESENTATION_POLICIES = {"music_hint_menu_back", "battery_theme_monochrome"}
+OPTIONAL_KEYS = {"battery_capacity_mah", "battery_capacity_step_mah", "photo_grid", "ui", "hal_family", "audio_codec", "idle_clock_hz", "active_clock_hz", "native_video", "game_presentation", "presentation_policy", "video_start_audio_frames",
+                 "sdram_address", "build_enabled", "bringup_blocker", "stock_install_blocker", "firmware_source_blocker", "presentation_profile", "runtime_policy", "native_storage", "h264_decoder", "mpeg4_decoder", "video_catalog_cache", "coverflow_cache", "boot_size_optimization"}
+RUNTIME_POLICIES = {"merge_startup_preferences", "display_pipeline", "audio_render_reserve", "music_browse_index", "extended_sound", "resident_monitor",
+                    "retail_clicker_routing"}
+PRESENTATION_POLICIES = {"music_hint_menu_back", "battery_theme_monochrome", "compact_status_clock"}
 CAPABILITIES = {"photos", "video", "files", "demo", "themes", "cover_flow", "games"}
-GAME_PRESENTATIONS = {"photo220": (220, 176), "color320": (320, 240)}
+GAME_PRESENTATIONS = {"compact176": (176, 132), "photo220": (220, 176), "color320": (320, 240), "portrait240": (240, 320)}
 LCD_FORMATS = {"rgb565-swapped": 1, "gray2-horizontal": 2, "rgb565": 3}
 
 # Source manifests may omit these fields. Keep their effective values in one
@@ -38,6 +39,8 @@ CAPABILITY_DEFAULTS = MappingProxyType({
     'games': False,
 })
 TARGET_DEFAULTS = MappingProxyType({
+    'battery_capacity_mah': 1200,
+    'battery_capacity_step_mah': 50,
     'audio_codec': 'wm8975',
     'idle_clock_hz': 0,
     'active_clock_hz': 80000000,
@@ -283,11 +286,26 @@ def _validate_profiles(path, spec):
             not _valid_ascii_list(retail.get("model_numbers")) or
             not _valid_ascii_list(retail.get("regulatory_models")) or
             type(retail.get("usb_identity_only", False)) is not bool or
+            type(retail.get("require_product_serial", False)) is not bool or
+            retail.get("require_product_serial", False) and (
+                retail.get("usb_identity_only") or not retail["model_numbers"]) or
             not (retail["board_names"] or retail["model_numbers"] or retail.get("usb_identity_only")) or
             not isinstance(retail.get("sector_bytes", [512]), list) or
             not retail.get("sector_bytes", [512]) or
             any(type(n) is not int or n not in (512, 2048, 4096) for n in retail.get("sector_bytes", [512]))):
         raise RuntimeError(f"invalid retail detection profile: {path}")
+    mode_pids = [retail[key] for key in ('dfu_pid', 'wtf_pid') if key in retail]
+    if (any(type(pid) is not int or not 1 <= pid <= 0xffff for pid in mode_pids) or
+            len(set([retail['usb_pid'], *mode_pids])) != len(mode_pids) + 1):
+        raise RuntimeError(f"invalid retail USB mode identities: {path}")
+    if 'apple_library_model' in retail or 'apple_library_folders' in retail:
+        model = retail.get('apple_library_model')
+        folders = retail.get('apple_library_folders')
+        _require(path, spec, 'retail.apple_library_model/folders',
+                 isinstance(model, str) and re.fullmatch(r'[A-Z0-9]{4,8}', model) and
+                 _valid_ascii_list(folders) and bool(folders) and len(set(folders)) == len(folders) and
+                 set(folders) <= {'Music', 'Photos', 'Videos'},
+                 'provide a model and distinct supported Apple library folders')
     regulatory_map = retail.get("regulatory_model_by_model", {})
     if (not isinstance(regulatory_map, dict) or any(
             model not in retail["model_numbers"] or regulatory not in retail["regulatory_models"]
@@ -409,9 +427,12 @@ def load_targets():
         _require(path, spec, 'idle_clock_hz', type(idle_clock) is int and idle_clock in (0, 30000000),
                  'be 0 or 30000000', value=idle_clock)
         active_clock = spec.get('active_clock_hz', 80000000)
+        preserve_clock = spec.get('hal_family') == 's5l8720' and active_clock == 0
         _require(path, spec, 'active_clock_hz', type(active_clock) is int and
-                 1000000 <= active_clock <= 500000000,
-                 'be an integer from 1000000 through 500000000', value=active_clock)
+                 (1000000 <= active_clock <= 500000000 or preserve_clock),
+                 'be an integer from 1000000 through 500000000, or 0 for the S5L8720 fixed-profile policy', value=active_clock)
+        _require(path, spec, 'idle_clock_hz', not preserve_clock or idle_clock == 0,
+                 'be 0 when preserving the admitted clock profile', value=idle_clock)
         _validate_identity(path, spec)
         spec["target_define"] = "LINNET_TARGET_" + target.upper().replace("-", "_")
         number = spec["image_target"]
@@ -425,6 +446,24 @@ def load_targets():
         for key, value in capabilities.items():
             _require(path, spec, f'capabilities.{key}', key in CAPABILITIES and type(value) is bool,
                      f'be a boolean for a supported capability in {sorted(CAPABILITIES)}', value=value)
+        capacity = spec.get('battery_capacity_mah', TARGET_DEFAULTS['battery_capacity_mah'])
+        step = spec.get('battery_capacity_step_mah', TARGET_DEFAULTS['battery_capacity_step_mah'])
+        _require(path, spec, 'battery_capacity_mah/battery_capacity_step_mah',
+                 type(capacity) is int and type(step) is int and step > 0 and
+                 50 % step == 0 and 50 <= capacity <= 10000 and capacity % step == 0,
+                 'select a valid nominal capacity and step in mAh', value=(capacity, step))
+        grid = spec.get('photo_grid')
+        if grid is not None or capabilities.get('photos', True):
+            keys = {'header_height', 'count_height', 'columns', 'rows', 'thumb_width', 'thumb_height', 'packed'}
+            _require(path, spec, 'photo_grid',
+                     isinstance(grid, dict) and set(grid) == keys and
+                     all(type(grid[k]) is int and grid[k] > 0 for k in keys - {'packed', 'count_height'}) and
+                     type(grid['count_height']) is int and grid['count_height'] >= 0 and
+                     type(grid['packed']) is bool and
+                     grid['columns'] <= spec['lcd_width'] - 10 and
+                     grid['rows'] <= spec['lcd_height'] - grid['header_height'] - grid['count_height'] and
+                     grid['rows'] * grid['columns'] * grid['thumb_width'] * grid['thumb_height'] * 4 <= 262144,
+                     'fit the display and the two-page thumbnail cache', value=grid)
         game_presentation = spec.get('game_presentation')
         _require(path, spec, 'game_presentation',
                  (isinstance(game_presentation, str) and game_presentation in GAME_PRESENTATIONS and
@@ -479,6 +518,15 @@ def load_targets():
                 spec["installer"]["enabled"] or not isinstance(spec.get("bringup_blocker"), str)
                 or not spec["bringup_blocker"].strip())):
             raise RuntimeError(f"invalid build availability: {path}")
+        if "stock_install_blocker" in spec:
+            _require(path, spec, "stock_install_blocker",
+                     isinstance(spec["stock_install_blocker"], str) and bool(spec["stock_install_blocker"].strip()),
+                     "explain why fresh installation is unavailable")
+        if "firmware_source_blocker" in spec:
+            _require(path, spec, "firmware_source_blocker",
+                     enabled and spec["installer"]["enabled"] and
+                     isinstance(spec["firmware_source_blocker"], str) and bool(spec["firmware_source_blocker"].strip()),
+                     "explain how to use an enabled target's released firmware")
         profile = spec.get("presentation_profile")
         if profile is not None and (not isinstance(profile, str) or
                 not re.fullmatch(r"[a-z][a-z0-9-]*", profile) or
@@ -515,14 +563,27 @@ def presentation_defines(spec):
     """C definitions shared by firmware and native UI simulation."""
     spec = resolve_target(spec)
     policy = spec.get('presentation_policy', {})
+    grid = spec.get('photo_grid')
+    grid_defines = {} if grid is None else {
+        'LINNET_PHOTO_GRID_PAGE': grid['columns'] * grid['rows'],
+        'LINNET_PHOTO_THUMB_WIDTH': grid['thumb_width'],
+        'LINNET_PHOTO_THUMB_HEIGHT': grid['thumb_height'],
+        'LINNET_PHOTO_PACKED_TILES': int(grid['packed']),
+    }
     return {
+        **grid_defines,
+        'LINNET_BATTERY_CAPACITY_MAH': f'{spec["battery_capacity_mah"]}u',
+        'LINNET_BATTERY_CAPACITY_STEP_MAH': f'{spec["battery_capacity_step_mah"]}u',
         spec['target_define']: 1,
         'LINNET_UI_WIDTH': f'{spec["lcd_width"]}u',
         'LINNET_UI_HEIGHT': f'{spec["lcd_height"]}u',
         'LINNET_HAS_GAMES': int(spec['capabilities']['games']),
         'LINNET_GAME_PRESENTATION_PHOTO220': int(spec.get('game_presentation') == 'photo220'),
-        'LINNET_GAME_PRESENTATION_COLOR320': int(spec.get('game_presentation') == 'color320'),
+        'LINNET_GAME_PRESENTATION_COMPACT176': int(spec.get('game_presentation') == 'compact176'),
+        'LINNET_GAME_PRESENTATION_COLOR320': int(spec.get('game_presentation') in ('color320', 'portrait240')),
+        'LINNET_GAME_PRESENTATION_PORTRAIT240': int(spec.get('game_presentation') == 'portrait240'),
         'LINNET_MUSIC_HINT_MENU_BACK': int(policy.get('music_hint_menu_back', False)),
+        'LINNET_COMPACT_STATUS_CLOCK': int(policy.get('compact_status_clock', False)),
         'LINNET_BATTERY_THEME_MONOCHROME': int(policy.get('battery_theme_monochrome', True)),
     }
 

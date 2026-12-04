@@ -293,7 +293,7 @@ static bool submit(enum ln_block_op op,uint64_t lba,uint32_t sectors,void *bytes
     uint32_t generation,uint32_t limit,uint32_t read_ahead,bool direct,uint32_t *id) {
     uint32_t now=ln_time_us();
     if(!id||frozen||metrics.quarantined||op<LN_BLOCK_READ||op>LN_BLOCK_WAKE||
-        (int32_t)(limit-now)<=0||limit-now>30000000u)return false;
+        (int32_t)(limit-now)<=0||limit-now>LN_BLOCK_MAX_DEADLINE_US)return false;
     bool data=op==LN_BLOCK_READ||op==LN_BLOCK_WRITE;
     if(data&&(!bytes||!sectors||sectors>(direct?192u:8u)||lba>UINT64_MAX-sectors))return false;
     if(direct&&op!=LN_BLOCK_READ)return false;
@@ -625,6 +625,15 @@ void ln_block_cancel(uint32_t generation) {
         else if(s->state==DONE&&s->status!=LN_ATA_CANCELED){s->status=LN_ATA_CANCELED;++metrics.canceled;}
     }
 }
+#ifdef LINNET_N58_INITIAL_COMMISSION_CANDIDATE
+bool ln_block_initial_commission_idle(void){
+    if(active_count||power_task||recovering||frozen||quiesce_state||barrier_failed||metrics.quarantined)return false;
+    for(unsigned n=0;n<8u;n++)if(slots[n].state!=FREE)return false;
+    struct ln_ata_state device;ln_ata_state_snapshot(&device);
+    return device.initialized&&!device.initializing&&!device.busy&&!device.failed&&device.sectors&&
+        device.powered&&!device.sleeping&&!device.can_flush&&!device.standby_supported&&!device.can_power_off;
+}
+#endif
 void ln_block_snapshot(struct ln_block_info *out) {
     if(!out)return;struct ln_ata_state device;ln_ata_state_snapshot(&device);
     metrics.sectors=device.sectors;metrics.initializing=device.initializing;
@@ -692,12 +701,20 @@ void ln_block_schedule_metrics(uint32_t out[4]){
 #endif
 void ln_block_allow_idle(bool allowed){idle_allowed=allowed;}
 uint32_t ln_block_request_timeout(void){
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    /* This candidate still independently inventories its namespace during
+     * lease rotation. Retained ordinary requests must cover that bounded
+     * native operation; the five-second rotating-disk budget cannot do so.
+     * Individual NAND transactions retain their own shorter deadlines. */
+    return LN_BLOCK_MAX_DEADLINE_US;
+#else
     struct ln_ata_state device;ln_ata_state_snapshot(&device);
     return (!device.powered||device.sleeping||device.initializing||power_task)?30000000u:5000000u;
+#endif
 }
 static int quiesce(uint32_t now,uint32_t limit,bool keep_awake) {
     if(!quiesce_state){
-        if((int32_t)(limit-now)<=0||limit-now>30000000u)return -1;
+        if((int32_t)(limit-now)<=0||limit-now>LN_BLOCK_MAX_DEADLINE_US)return -1;
         frozen=true;quiesce_state=1;quiesce_deadline=limit;
 #if defined(LINNET_EXTENDED_RAM) && defined(LINNET_IMAGE_OS)
         extra_cookie=0;
@@ -716,6 +733,14 @@ bool ln_block_resume(void) {
     if(!frozen&&!quiesce_state)return true;
     if(quiesce_state!=3u)return false;frozen=quiesce_keep_awake=false;quiesce_state=0;return true;
 }
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+bool ln_block_resume_external(uint32_t now){
+    if(!frozen||quiesce_state!=3u||active_count||power_task||metrics.quarantined||barrier_failed)return false;
+    for(unsigned i=0;i<8u;i++)if(slots[i].state!=FREE)return false;
+    invalidate_cache();window_first=window_count=0;standby_at=0;last_activity=now;idle_retry_active=false;
+    return ln_block_resume();
+}
+#endif
 bool ln_block_recover(uint32_t now) {
     for(uint32_t i=0;i<8u;++i)if(slots[i].state!=FREE)return false;
     if(active_count||quiesce_state==2u||power_task)return false;

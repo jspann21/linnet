@@ -68,7 +68,7 @@ def _elf(data, spec, relocatable=False):
     for item in sections:
         name=names[item[0]:].split(b'\0',1)[0].decode('ascii')
         if name=='.ARM.attributes':
-            attributes=_attributes(data[item[4]:item[4]+item[5]],4 if spec['architecture']=='armv5te' else 2)
+            attributes=_attributes(data[item[4]:item[4]+item[5]],{'armv4t':2,'armv5te':4,'armv6':6}[spec['architecture']])
         if item[1]==2:
             table=sections[item[6]];strings=data[table[4]:table[4]+table[5]]
             for off in range(item[4],item[4]+item[5],item[9]):
@@ -119,8 +119,11 @@ def build(manifest, target, output):
             raise ValueError('Handwritten assembly requires an audited fixed stack bound')
         sources.append(source)
     if asset_report:sources.append(prepared)
-    chain=toolchain();address=spec['load_address']+fmt.SLOT_OFFSET
-    flags=['--target=arm-none-eabi',f'-mcpu={spec["cpu"]}',f'-march={spec["architecture"]}',
+    chain=toolchain();address=spec['load_address']+fmt.slot_offset(spec)
+    # Nano games use the same soft-float ARMv5TE instructions as the shared
+    # color game library. No ARM1176 system extensions are needed by a game.
+    cpu,architecture=('arm926ej-s','armv5te') if spec['architecture']=='armv6' else (spec['cpu'],spec['architecture'])
+    flags=['--target=arm-none-eabi',f'-mcpu={cpu}',f'-march={architecture}',
            '-marm','-mfloat-abi=soft','-ffreestanding','-fno-builtin','-fno-stack-protector',
            '-fno-unwind-tables','-fno-asynchronous-unwind-tables','-ffunction-sections',
            '-fdata-sections','-fstack-usage','-O2','-Wall','-Wextra','-Werror',

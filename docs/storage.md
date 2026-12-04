@@ -9,6 +9,9 @@ See [hardware support](hardware.md) for tested configurations and variant limits
 Installer plans are tied to the inspected disk and firmware backup; they cannot
 be reused on another disk or layout.
 
+Nano 4G exposes internal NAND through Linnet Disk Mode. Its journal and
+supported flash configuration are described in the [Nano storage notes](../targets/nano4g-n58s/storage.md).
+
 ## Capacity and power
 
 The PP502x ATA driver reads capacity from IDENTIFY data and checks LBA28/LBA48

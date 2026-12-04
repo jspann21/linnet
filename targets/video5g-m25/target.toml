@@ -25,6 +25,7 @@ lcd_format = "rgb565"
 capabilities = { video = true, cover_flow = true, games = true }
 game_presentation = "color320"
 coverflow_cache = "compact"
+photo_grid = { header_height = 24, count_height = 0, columns = 6, rows = 5, thumb_width = 50, thumb_height = 38, packed = true }
 media_photo_width = 320
 media_photo_height = 212
 media_video_width = 320
@@ -43,6 +44,8 @@ mailbox_address = 33550336
 mailbox_bytes = 4096
 
 [retail]
+apple_library_model = "MA146"
+apple_library_folders = ["Music", "Photos", "Videos"]
 usb_vid = 1452
 usb_pid = 4617
 usb_identity_only = true

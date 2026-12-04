@@ -5,7 +5,8 @@ from pathlib import Path
 import re
 import subprocess
 from tools.studio.targets import TARGETS
-from .ipod_models import identify as identify_model, normalize_model, model_info
+from .ipod_models import identify as identify_model, normalize_model, model_info, serial_models
+from tools.inspect.windows_runtime import powershell_executable
 
 
 def _sysinfo(root):
@@ -40,7 +41,7 @@ if ($v.DeviceID -notin $p.AccessPaths) {{
  $bound=Get-Volume -Partition $p
  if ($bound.UniqueId -ne $v.DeviceID) {{ throw 'Mounted iPod volume does not match its partition' }}
 }}
-$w=Get-CimInstance Win32_DiskDrive | Where-Object Index -eq $p.DiskNumber
+$w=Get-CimInstance Win32_DiskDrive -Filter ('Index='+$p.DiskNumber)
 @{{disk_number=$p.DiskNumber;disk_serial=$w.SerialNumber.Trim();disk_bytes=[long]$d.Size;
 model=$w.Model;pnp_id=$w.PNPDeviceID;bus_type=$bus;sector_bytes=$d.LogicalSectorSize;
 partition_offset=[long]$p.Offset;partition_bytes=[long]$p.Size;drive='{letter}:';
@@ -48,8 +49,8 @@ volume_label=$v.Label;filesystem=$v.FileSystem;volume_id=$v.DeviceID}} | Convert
 """
     for attempt in range(2):
         try:
-            result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-                                    text=True, encoding="utf-8", capture_output=True, timeout=15, check=True,
+            result = subprocess.run([powershell_executable(), "-NoProfile", "-NonInteractive", "-Command", script],
+                                    text=True, encoding="utf-8", capture_output=True, timeout=30, check=True,
                                     creationflags=subprocess.CREATE_NO_WINDOW)
             break
         except subprocess.TimeoutExpired as error:
@@ -85,8 +86,11 @@ def detect(mount):
     vid, pid = int(match.group(1), 16), int(match.group(2), 16)
     usb_serial = match.group(3).upper()
     serial_source = "usb"
-    if (vid, pid) == (0x05AC, 0x1261) and storage["model"] == "Apple iPod USB Device":
-        # Apple OS can enumerate this Classic with a Windows location-based USB
+    live_board = any(spec['retail'].get('usb_identity_only', False) and
+                     (spec['retail']['usb_vid'], spec['retail']['usb_pid']) == (vid, pid)
+                     for spec in TARGETS.values())
+    if live_board and storage["model"] == "Apple iPod USB Device":
+        # Apple OS can enumerate an iPod with a Windows location-based USB
         # instance. Its live USBSTOR node still carries the board serial, distinct
         # from the product serial returned by the disk. Never use saved SysInfo or
         # a historical device node to fill in the current hardware identity.
@@ -96,7 +100,7 @@ def detect(mount):
             storage["pnp_id"], re.I)
         if re.fullmatch(r"[0-9A-F]{16}", usb_serial):
             if disk_instance and disk_instance.group(1).upper() != usb_serial:
-                raise ValueError("Classic USB and storage board identities disagree")
+                raise ValueError("Apple USB and storage board identities disagree")
         elif re.fullmatch(r"[0-9A-F]+&[0-9A-F]+&[0-9A-F]+&[0-9A-F]+", usb_serial) and disk_instance:
             usb_serial = disk_instance.group(1).upper()
             serial_source = "apple-usbstor"
@@ -122,24 +126,48 @@ def detect(mount):
     info = _sysinfo(root)
     model_number = normalize_model(info.get("ModelNumStr"))
     catalog_model = model_info(model_number)
-    firewire = info.get("FirewireGuid", "").removeprefix("0x").upper()
+    firewire = info.get("FirewireGuid", "").upper().removeprefix("0X")
+    disk_serial = (storage["disk_serial"] or "").upper()
+    retail_serial = info.get("pszSerialNumber", "").upper()
     matches = []
     for target, spec in TARGETS.items():
         retail = spec["retail"]
         boards = retail["board_names"]
         models = retail["model_numbers"]
-        if (retail["usb_vid"], retail["usb_pid"]) == (vid, pid) and (
-                retail.get("usb_identity_only", False) or
+        if (retail["usb_vid"], retail["usb_pid"]) != (vid, pid):
+            continue
+        if retail.get("require_product_serial"):
+            if (not re.fullmatch(r"[A-Z0-9]{11}", disk_serial) or
+                    not re.fullmatch(r"[0-9A-F]{16}", usb_serial) or
+                    not storage["pnp_id"].upper().endswith("\\" + usb_serial + "&0")):
+                continue
+            candidates = serial_models(disk_serial)
+            if len(candidates) == 1:
+                # An empty SysInfo is common. The bound disk supplies the model.
+                resolved = candidates[0]
+                serial_source = "usb-and-product-serial"
+            elif (firewire == usb_serial and retail_serial == disk_serial and
+                  (not candidates or model_number in candidates)):
+                # Use saved model metadata only when both live IDs corroborate it.
+                resolved = model_number
+                serial_source = "usb-and-sysinfo"
+            else:
+                continue
+            if ((firewire and firewire != usb_serial) or
+                    (catalog_model and model_number != resolved)):
+                raise ValueError("SysInfo and live iPod board or model disagree")
+            if resolved in models:
+                matches.append(target)
+        elif (retail.get("usb_identity_only", False) or
                 info.get("BoardHwName") in boards or model_number in models or
                 catalog_model is not None and catalog_model['target_id'] == target):
             matches.append(target)
     if len(matches) != 1:
         raise ValueError("RetailOS identity does not resolve to exactly one Linnet target")
-    retail_serial = info.get("pszSerialNumber", "").upper()
     profile = TARGETS[matches[0]]["retail"]
     if storage["sector_bytes"] not in profile.get("sector_bytes", [512]):
         raise ValueError("logical sector size is unsupported for this target")
-    live_identity = profile.get("usb_identity_only", False)
+    live_identity = profile.get("usb_identity_only", False) or profile.get("require_product_serial", False)
     if not live_identity and not re.fullmatch(r"[0-9A-F]{16}", firewire):
         raise ValueError("RetailOS FirewireGuid is unavailable")
     if not storage["disk_serial"] or (not live_identity and not retail_serial) or (retail_serial and storage["disk_serial"].upper() != retail_serial):

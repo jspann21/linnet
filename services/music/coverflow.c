@@ -30,7 +30,11 @@ extern int ln_video_lz_decode_block(const uint8_t *,uint32_t,uint8_t *,uint32_t)
 #define TEXTURE_HEIGHT 128u
 #define SLOTS 16u
 #endif
+#if LINNET_TARGET_NUMBER==1285u
+#define ART_LOW 32u
+#else
 #define ART_LOW 630u
+#endif
 #if LINNET_COVERFLOW_EXPANDED
 #define PAGE 64u
 #define ART_PAGE 14u
@@ -38,7 +42,9 @@ extern int ln_video_lz_decode_block(const uint8_t *,uint32_t,uint8_t *,uint32_t)
 #else
 #define PAGE 16u
 #define ART_PAGE 7u
-#if LINNET_COVERFLOW_SCANLINE
+#if LINNET_TARGET_NUMBER==1285u
+#define ART_HIGH 32u
+#elif LINNET_COVERFLOW_SCANLINE
 /* Reserve three old tile units for the independent playback preview. */
 #define ART_HIGH 466u
 #else

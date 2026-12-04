@@ -30,8 +30,10 @@ import uuid
 import zlib
 from typing import Callable
 
+from .native_copy import uses_nand_journal
 from .music import ART, MAX_DATABASE, TRACK, validate_database
 from .host_state import file_stamp
+from tools.inspect.windows_runtime import powershell_executable
 
 CHUNK = 1024 * 1024
 HISTORY_PAGE_BYTES = 4096
@@ -89,11 +91,24 @@ def _write_verified(path, data, error, *, owned=None):
     with path.open('xb') as writer:
         if owned is not None:
             owned.append(path)
-        writer.write(data)
+        if writer.write(data) != len(data):
+            raise OSError(error)
         writer.flush()
         os.fsync(writer.fileno())
     if path.read_bytes() != data:
         raise OSError(error)
+
+
+
+def _initialize_state_bank(path, data, error, guard, identity=None, *, progress=None):
+    """Create a bank within native credits; retain its host bytes on failure."""
+    guard()
+    if not uses_nand_journal(identity):
+        _write_verified(path, data, error)
+        guard()
+        return
+    from .native_copy import write_state_bank
+    write_state_bank(path, data, guard, identity, progress=progress)
 
 
 def _history_superblock(data: bytes) -> bytes:
@@ -421,7 +436,7 @@ if ([string]$volume.FileSystem -ne 'FAT32' -or $logical.VolumeSerialNumber.ToUpp
     encoded = base64.b64encode(script.encode("utf-16-le")).decode()
     for attempt in range(2):
         try:
-            result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            result = subprocess.run([powershell_executable(), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
                                     capture_output=True, text=True, timeout=30,
                                     creationflags=subprocess.CREATE_NO_WINDOW)
             break
@@ -490,7 +505,7 @@ def _volume_guard(identity: dict) -> None:
 
 
 def _copy_verified(source: Path, destination: Path, item: dict, root: Path, guard,
-                   destination_root: Path | None = None) -> bool:
+                   destination_root: Path | None = None, native_identity=None, native_writer=None) -> bool:
     """Create only; preserve existing different objects and failed partial files."""
     guard()
     _plain(destination, destination_root or root)
@@ -498,6 +513,10 @@ def _copy_verified(source: Path, destination: Path, item: dict, root: Path, guar
         if _hash(destination, item["bytes"]) != item["sha256"]:
             raise ValueError(f"existing different object is a hash collision: {destination}")
         return False
+    if destination_root is None and uses_nand_journal(native_identity):
+        if native_writer is None:
+            from .native_copy import copy_verified as native_writer
+        return native_writer(source, destination, item, root, guard, native_identity)
     hasher = hashlib.sha256()
     count = 0
     chunk_size = min(CHUNK, max(16 * 1024, item["bytes"]))
@@ -631,7 +650,7 @@ def _recover_group(root: Path, identity: dict, name: str) -> bool:
                     # remains the authority even after interrupted rollback.
                     guard(); restored.unlink()
             if not restored.exists():
-                _copy_verified(backup, restored, old, root, guard)
+                _copy_verified(backup, restored, old, root, guard, native_identity=identity)
             guard(); _plain(active, root); os.replace(restored, active)
             guard()
             if not _group_digest(active, old):
@@ -650,6 +669,10 @@ def pending_publications(identity: dict) -> list[str]:
     """Read only the fixed transaction marker names for a verified device."""
     _same_target(identity, inspect_target(identity['disk_number'], identity['disk_serial'],
                                           identity['volume_serial'], identity['drive']))
+    return _publication_markers(identity)
+
+
+def _publication_markers(identity):
     root = Path(identity['root'])
     pending = []
     for name in _GROUP_PATHS:
@@ -680,6 +703,7 @@ def recover_pending_publications(*, disk_number: int, expected_disk_serial: str,
 def _publish_group(root: Path, identity: dict, name: str, outputs: list[tuple[str, Path, dict]],
                    verify_complete=None) -> None:
     """Stage new bytes and old recovery copies before changing any live name."""
+    from .native_copy import reserve_write_pages
     guard = lambda: _volume_guard(identity)
     _recover_group(root, identity, name)
     paths = [entry[0] for entry in outputs]
@@ -694,29 +718,37 @@ def _publish_group(root: Path, identity: dict, name: str, outputs: list[tuple[st
     if shutil.disk_usage(root).free < required:
         raise ValueError('insufficient device space for related outputs and recovery copies')
     directory = _group_directory(root, name)
+    reserve_write_pages(identity)
     for part in (directory.parent.parent, directory.parent, directory):
         guard(); _plain(part, root); part.mkdir(exist_ok=True)
     items = []
     try:
-        for index, (relative, source, new) in enumerate(outputs):
-            active = root.joinpath(*relative.split('/'))
-            _plain(active, root); _plain(source, Path(source.anchor))
-            guard()
-            active.parent.mkdir(parents=True, exist_ok=True)
-            _plain(active.parent, root)
-            old = None
-            if active.exists():
-                size = active.stat().st_size
-                if size > 0x7fffffff:
-                    raise ValueError(f'publication output exceeds recovery size: {active}')
-                old = dict(bytes=size, sha256=_hash(active, size))
-                _copy_verified(active, directory / f'B{index}.DAT', old, root, guard)
-            _copy_verified(source, directory / f'N{index}.DAT', new, root, guard)
-            items.append(dict(path=relative, old=old, new=dict(bytes=new['bytes'], sha256=new['sha256'])))
+        from .native_copy import verified_copies
+        with verified_copies(identity, root, guard) as copy:
+            for index, (relative, source, new) in enumerate(outputs):
+                active = root.joinpath(*relative.split('/'))
+                _plain(active, root); _plain(source, Path(source.anchor))
+                guard()
+                active.parent.mkdir(parents=True, exist_ok=True)
+                _plain(active.parent, root)
+                old = None
+                if active.exists():
+                    size = active.stat().st_size
+                    if size > 0x7fffffff:
+                        raise ValueError(f'publication output exceeds recovery size: {active}')
+                    old = dict(bytes=size, sha256=_hash(active, size))
+                    copy(active, directory / f'B{index}.DAT', old)
+                copy(source, directory / f'N{index}.DAT', new)
+                items.append(dict(path=relative, old=old, new=dict(bytes=new['bytes'], sha256=new['sha256'])))
         state = dict(version=1, name=name, items=items)
         encoded = json.dumps(state, sort_keys=True).encode('utf-8')
         marker = directory / 'STATE.TXN'
         marker_new = directory / 'STATE.NEW'
+        # Replacing old payloads also frees their FAT chains and backup copies.
+        # With no old payload, the marker and final renames have a bounded cost.
+        frees_payload = any(item['old'] and item['old']['bytes'] for item in items)
+        reserve_write_pages(identity, metadata_pages=16 + 8 * len(items),
+                            refill_ahead=frees_payload)
         guard(); _write_verified(marker_new, encoded, 'publication recovery record readback mismatch')
         guard(); os.replace(marker_new, marker)
         if _bounded(marker, 8192) != encoded:
@@ -885,51 +917,54 @@ def _publish_music(stage, identity, disk_number, expected_disk_serial,
                     verified_outputs[destination.relative_to(root).as_posix()] = (item['sha256'], stamp)
                 receipt['copied'] += len(art_batch)
                 art_batch.clear()
-        for item in inventory["files"]:
-            local = stage / item["path"]
-            _plain(local, stage)
-            destination = (root if item['kind'] == 'music' else linnet) / item['path']
-            proof = verified_outputs.get(destination.relative_to(root).as_posix())
-            if proof is not None:
-                guard()
-                _plain(destination, root)
-                if proof != (item['sha256'], file_stamp(destination.stat())):
-                    raise RuntimeError(f"existing artwork changed during publication: {destination}")
-                receipt['reused'] += 1
-                continue
-            if re.fullmatch(r'ART/[0-9A-F]{8}\.RGB', item['path']) and not destination.exists():
-                art_batch.append((local, destination, item))
-                if len(art_batch) >= 16:
-                    flush_art_batch()
-                continue
-            flush_art_batch()
-            if item['path'] in ('COVERS.CFL', 'BROWSE.BIN'):
-                if item['path'] in unchanged_assets:
+        from .native_copy import verified_copies
+        with verified_copies(identity, root, guard, progress=progress) as copy:
+            for item in inventory["files"]:
+                local = stage / item["path"]
+                _plain(local, stage)
+                destination = (root if item['kind'] == 'music' else linnet) / item['path']
+                proof = verified_outputs.get(destination.relative_to(root).as_posix())
+                if proof is not None:
                     guard()
-                    if (_hash(local, item['bytes']) != item['sha256'] or
-                            _hash(destination, item['bytes']) != item['sha256']):
-                        raise RuntimeError(f"music asset changed during publication: {item['path']}")
-                    copied = False
+                    _plain(destination, root)
+                    if proof != (item['sha256'], file_stamp(destination.stat())):
+                        raise RuntimeError(f"existing artwork changed during publication: {destination}")
+                    receipt['reused'] += 1
+                    continue
+                if (not uses_nand_journal(identity) and
+                        re.fullmatch(r'ART/[0-9A-F]{8}\.RGB', item['path']) and not destination.exists()):
+                    art_batch.append((local, destination, item))
+                    if len(art_batch) >= 16:
+                        flush_art_batch()
+                    continue
+                flush_art_batch()
+                if item['path'] in ('COVERS.CFL', 'BROWSE.BIN'):
+                    if item['path'] in unchanged_assets:
+                        guard()
+                        if (_hash(local, item['bytes']) != item['sha256'] or
+                                _hash(destination, item['bytes']) != item['sha256']):
+                            raise RuntimeError(f"music asset changed during publication: {item['path']}")
+                        copied = False
+                    else:
+                        group_outputs.append(('.LINNET/' + item['path'], local, item))
+                        copied = True
                 else:
-                    group_outputs.append(('.LINNET/' + item['path'], local, item))
-                    copied = True
-            else:
-                copied = _copy_verified(local, destination, item, root, guard)
-            receipt["copied" if copied else "reused"] += 1
-        flush_art_batch()
+                    copied = copy(local, destination, item)
+                receipt["copied" if copied else "reused"] += 1
+            flush_art_batch()
         receipt["phase"] = "media-verified"
         record()
         if not any(journal_exists):
             bank=_empty_history_bank(uuid.uuid4().bytes)
-            digest=hashlib.sha256(bank).hexdigest()
             receipt['phase']='initializing-music-state';record()
-            for journal in journals:
+            for index, journal in enumerate(journals):
                 guard();_plain(journal,root)
-                with journal.open('xb') as writer:
-                    writer.write(bank);writer.flush();os.fsync(writer.fileno())
-                if _hash(journal,HISTORY_BANK_BYTES)!=digest:raise OSError('Music history initialization readback mismatch')
+                bank_progress = (lambda message, number=index + 1:
+                    progress(f'Preparing playback history {number}/2: {message}')) if progress else None
+                _initialize_state_bank(journal, bank,
+                    'Music history initialization readback mismatch', guard, identity, progress=bank_progress)
             receipt['initialized_music_state']=True
-        provision_collections(linnet, guard)
+        provision_collections(linnet, guard, identity=identity, progress=progress)
         if not database_unchanged or group_outputs:
             group_outputs.append(('.LINNET/LIBRARY.PDB', stage / 'LIBRARY.PDB', inventory['database']))
         receipt["phase"] = "candidate-verified"
@@ -940,12 +975,17 @@ def _publish_music(stage, identity, disk_number, expected_disk_serial,
             raise RuntimeError("stage changed during publication")
         _same_target(identity, inspect_target(disk_number, expected_disk_serial, expected_volume_serial, expected_drive))
         guard()
+        reference_parents = {}
+        reference_parents = {}
         for index, item in enumerate(inventory["existing_files"]):
             if progress and index % 100 == 0:
                 progress(f"Confirming music references {index + 1:,}/{len(inventory['existing_files']):,}…")
-            snapshot = _existing_stat(root / item["path"].lstrip("/"), root, item["bytes"], item["mtime_ns"])
+            snapshot = _existing_stat(root / item["path"].lstrip("/"), root, item["bytes"], item["mtime_ns"],
+                                      parents=reference_parents)
             if snapshot.st_ino != item["inode"]:
                 raise RuntimeError(f"existing iPod media replaced during publication: {item['path']}")
+        _recheck_parents(reference_parents, root)
+        _recheck_parents(reference_parents, root)
         guard()
         _plain(active, root)
         if previous:
@@ -1086,13 +1126,15 @@ def _publish_library(package, candidate, identity, root, number, serial, volume,
             backup.parent.mkdir(exist_ok=True)
             _plain(active, root)
             _copy_verified(active, backup, previous, root, guard,
-                           destination_root=host_root if backup_on_host else None)
+                           destination_root=host_root if backup_on_host else None, native_identity=identity)
             receipt['backup'] = str(backup)
         temporary = directory/('P'+uuid.uuid4().hex[:7].upper()+'.TMP')
         receipt.update(phase='copying-candidate', temporary=str(temporary))
         record()
         _plain(package, Path(package.anchor))
-        _copy_verified(package, temporary, candidate, root, guard)
+        _copy_verified(package, temporary, candidate, root, guard, native_identity=identity)
+        from .native_copy import reserve_write_pages
+        reserve_write_pages(identity)
         receipt['phase'] = 'candidate-verified'
         record()
         _plain(package, Path(package.anchor))
@@ -1135,7 +1177,7 @@ def _publish_library(package, candidate, identity, root, number, serial, volume,
         raise RuntimeError(f"{label.capitalize()} publication stopped in {receipt['phase']}: {exc}. Inspect {receipt_path}; do not replay automatically") from exc
 
 
-def provision_collections(directory: Path, guard: Callable[[], None]) -> None:
+def provision_collections(directory: Path, guard: Callable[[], None], *, identity=None, progress=None) -> None:
     """Add the optional dual playlist banks, preserving every existing bank."""
     size = 147456
     banks = [directory / name for name in ('LISTS0.BIN', 'LISTS1.BIN')]
@@ -1167,14 +1209,12 @@ def provision_collections(directory: Path, guard: Callable[[], None]) -> None:
         initial = bytearray(size)
         struct.pack_into('<4sIII', initial, 0, b'LLST', 1, 1, 0)
         struct.pack_into('<I', initial, 12, zlib.crc32(initial))
-    for path in banks:
+    for index, path in enumerate(banks):
         if path.exists():
             continue
         guard()
-        with path.open('xb') as writer:
-            writer.write(initial)
-            writer.flush()
-            os.fsync(writer.fileno())
-        if path.read_bytes() != initial:
-            raise OSError('playlist bank readback mismatch')
+        bank_progress = (lambda message, number=index + 1:
+            progress(f'Preparing playlists {number}/2: {message}')) if progress else None
+        _initialize_state_bank(path, initial, 'playlist bank readback mismatch', guard, identity,
+                               progress=bank_progress)
     guard()

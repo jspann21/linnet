@@ -2,6 +2,11 @@
 #include "services/storage/fat32.h"
 #include <stddef.h>
 
+/* The guarded boot reader has no writer backend. Its explicit private build
+ * profile excludes mutation executors and write-ownership proofs to fit the
+ * packed SRAM image; all ordinary builds retain them. Read grammar, mirror
+ * checks and complete per-file chain/cycle proofs are shared unchanged. */
+
 enum { MOUNT=1, HEADER, HEADER_MIRROR, OPEN_NAME, DIRECTORY, DIRECTORY_NEXT,
        POSITION, TRANSFER, WRITE_SECTOR, FLUSH, VERIFY_CHAIN, SET_BEGIN, SET_CHAIN,
        MUT_BEGIN, MUT_DIR, MUT_DIRTY, MUT_DIRTY_FLUSH, MUT_FSINFO, MUT_FSINFO_WRITE,
@@ -67,6 +72,37 @@ static void seek_map_position(struct ln_fat32*f,uint32_t target){
     if(within>=m->anchors[at].run)within=m->anchors[at].run-1u;
     f->cluster=m->anchors[at].cluster+within;f->logical_cluster=first+within;
 }
+#if defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE) && defined(LINNET_IMAGE_OS)
+static bool verified_touch(struct ln_fat32*f,const struct ln_fat32_file*file);
+static uint32_t proven_run_sectors(struct ln_fat32*f,uint32_t wanted){
+    uint32_t available=f->sectors_per_cluster-f->within/512u;
+    bool admitted=f->operation==OP_READ?
+        f->mounted==1&&verified_touch(f,&f->file):f->config.update_batch&&f->write_proven;
+    if(!admitted||f->file.epoch!=f->epoch||
+       f->seek_slot>=LN_FAT32_SEEK_MAPS)return available;
+    const struct ln_fat32_seek_map*m=&f->seek_maps[f->seek_slot];
+    if(m->first!=f->file.cluster||m->size!=f->file.size||m->shift>=32u)return available;
+    if(wanted>32u)wanted=32u;
+    wanted&=~7u;
+    if(wanted<16u)return available;
+    /* These anchors contain consecutive edges from the complete chain proof
+     * in this exclusive mount. Missing/fragmented runs keep the cluster path.
+     * Prove every crossed cluster, including transitions between anchors. */
+    uint32_t last=(f->file.size-1u)>>(9u+f->cluster_shift);
+    for(uint32_t delta=0;delta<32u;++delta){
+        uint32_t logical=f->logical_cluster+delta,cluster=f->cluster+delta;
+        uint32_t at=logical>>m->shift;
+        if(logical<f->logical_cluster||logical>last||!cluster_valid(f,cluster)||
+           at>=LN_FAT32_SEEK_ANCHORS)return available;
+        uint32_t relative=logical-(at<<m->shift);
+        if(!m->anchors[at].cluster||relative>=m->anchors[at].run||
+           m->anchors[at].cluster+relative!=cluster)return available;
+        if(delta)available+=f->sectors_per_cluster;
+        if(available>=wanted)break;
+    }
+    return available;
+}
+#endif
 /* Sixteen fully associative, most-recently-used-first chain proofs. Keep the
  * existing cluster+size key within this exclusive mount; transfer validates
  * the file epoch first, and mount/mutations invalidate all proofs. */
@@ -97,6 +133,9 @@ static int finish(struct ln_fat32*f,int result){
     return result;
 }
 static int io(struct ln_fat32*f,enum ln_fat32_io op,uint64_t lba,uint8_t*sector){
+#ifdef LINNET_N58_GUARDED_READONLY_FAT
+    if(op!=LN_FAT32_READ)return LN_FAT32_READ_ONLY;
+#endif
     if(op!=LN_FAT32_FLUSH&&(lba<f->partition||lba-f->partition>=f->partition_sectors))
         return LN_FAT32_BOUNDS;
     /* Retire primary-buffer provenance before the adapter can overwrite it. */
@@ -118,6 +157,9 @@ void ln_fat32_abandon(struct ln_fat32*f){
     if(++f->epoch==0)++f->epoch;
 }
 static bool admit(struct ln_fat32*f,uint8_t op,uint16_t state,uint32_t generation){
+#ifdef LINNET_N58_GUARDED_READONLY_FAT
+    if(op!=OP_MOUNT&&op!=OP_OPEN&&op!=OP_READ&&op!=OP_LIST)return false;
+#endif
     if(!f||f->state||!f->config.io||!generation)return false;
     f->operation=op;f->state=state;f->generation=generation;f->result=0;
     f->transferred=0;f->fat_phase=0;f->chain_steps=0;f->mutation_started=false;f->readonly_open=false;
@@ -222,6 +264,7 @@ bool ln_fat32_read(struct ln_fat32*f,const struct ln_fat32_file*file,uint32_t of
                   void*buffer,uint32_t length,uint32_t generation){
     return transfer(f,file,offset,buffer,length,generation,false);
 }
+#ifndef LINNET_N58_GUARDED_READONLY_FAT
 bool ln_fat32_write(struct ln_fat32*f,const struct ln_fat32_file*file,uint32_t offset,
                    const void*buffer,uint32_t length,uint32_t generation){
     return transfer(f,file,offset,(void*)buffer,length,generation,true);
@@ -244,6 +287,19 @@ bool ln_fat32_grow(struct ln_fat32*f,const struct ln_fat32_file*file,uint32_t si
     f->slot_offset=file->directory_offset;f->slot_found=true;f->slot_end=false;
     f->state=MUT_BEGIN;return true;
 }
+#else
+bool ln_fat32_write(struct ln_fat32*f,const struct ln_fat32_file*file,uint32_t offset,
+                   const void*buffer,uint32_t length,uint32_t generation){
+    (void)f;(void)file;(void)offset;(void)buffer;(void)length;(void)generation;return false;
+}
+bool ln_fat32_sync(struct ln_fat32*f,uint32_t generation){(void)f;(void)generation;return false;}
+bool ln_fat32_create(struct ln_fat32*f,const char*path,uint32_t size,uint32_t generation){
+    (void)f;(void)path;(void)size;(void)generation;return false;
+}
+bool ln_fat32_grow(struct ln_fat32*f,const struct ln_fat32_file*file,uint32_t size,uint32_t generation){
+    (void)f;(void)file;(void)size;(void)generation;return false;
+}
+#endif
 bool ln_fat32_validate_set(struct ln_fat32*f,const struct ln_fat32_file*files,
                          uint32_t count,uint32_t generation){
     if(!f||!f->mounted||(count&&!files)||count>LN_FAT32_SET_MAX||f->state)return false;
@@ -265,6 +321,7 @@ bool ln_fat32_refresh_proof(struct ln_fat32*f,uint32_t generation){
     f->set_index=f->set_count+f->proven_directory_count;
     return true;
 }
+#ifndef LINNET_N58_GUARDED_READONLY_FAT
 static bool directory_register(struct ln_fat32*f,uint32_t cluster){
     for(uint32_t i=0;i<f->directory_count;++i)if(f->directories[i]==cluster)return true;
     if(f->directory_count==LN_FAT32_DIR_MAX)return false;
@@ -273,6 +330,8 @@ static bool directory_register(struct ln_fat32*f,uint32_t cluster){
 /* Single-sector read/modify/write, preserving FAT's reserved high nibble.
  * Both mirrors are compared BEFORE modification and receive identical bytes.
  * A partial mirror update is deliberately not repaired or retried here. */
+#endif
+#ifndef LINNET_N58_GUARDED_READONLY_FAT
 static int edit_fat(struct ln_fat32*f,uint32_t cluster,bool write,uint32_t value){
     uint64_t lba=f->fat_start+(uint64_t)f->active_fat*f->fat_sectors+(cluster>>7);
     uint32_t offset=(cluster&127u)*4u;int r;
@@ -329,6 +388,7 @@ static void begin_allocation_scan(struct ln_fat32*f){
 /* FAT lookups compare mirrored sectors before caching a chain edge. A volume
  * with mirroring disabled uses only the BPB-selected active FAT. No repairs
  * or allocation updates are attempted on inconsistent metadata. */
+#endif
 static int next_cluster(struct ln_fat32*f){
     if(!f->fat_phase){
         uint32_t limit=MAX_CHAIN;
@@ -436,7 +496,9 @@ static int component(struct ln_fat32*f){
     if(match==sizeof system_name-1u&&f->cluster==f->root&&f->component==1u&&
        (!f->path[f->path_cursor+match]||f->path[f->path_cursor+match]=='/')){
         f->system_long_name=true;f->path_cursor+=match;
+#ifndef LINNET_N58_GUARDED_READONLY_FAT
         if(f->operation==OP_CREATE&&!f->path[f->path_cursor])return LN_FAT32_UNSUPPORTED;
+#endif
     }
     unsigned base=0,extension=0;bool dot=false;
     while(f->path[f->path_cursor]&&f->path[f->path_cursor]!='/'){
@@ -458,6 +520,10 @@ static int component(struct ln_fat32*f){
 int ln_fat32_poll(struct ln_fat32*f){
     if(!f)return LN_FAT32_ARGUMENT;
     if(!f->state)return f->result;
+#ifdef LINNET_N58_GUARDED_READONLY_FAT
+    if(f->operation!=OP_MOUNT&&f->operation!=OP_OPEN&&f->operation!=OP_READ&&
+       f->operation!=OP_LIST)return finish(f,LN_FAT32_READ_ONLY);
+#endif
     int result;uint32_t bytes,index,proof_edges=0;uint8_t*p;
     switch(f->state){
     case LIST_NEXT:{
@@ -494,7 +560,9 @@ int ln_fat32_poll(struct ln_fat32*f){
         /* Dirty/error-marked volumes are readable but cannot be mutated. */
         f->mounted=(ln_read_le32(f->sector+4)&0x0c000000u)==0x0c000000u?1:2;
         f->volume_flags=ln_read_le32(f->sector+4)&0x0fffffffu;
+#ifndef LINNET_N58_GUARDED_READONLY_FAT
         (void)directory_register(f,f->root);
+#endif
         if(++f->epoch==0)++f->epoch;
         return finish(f,1);
     case OPEN_NAME:
@@ -505,16 +573,20 @@ int ln_fat32_poll(struct ln_fat32*f){
         result=io(f,LN_FAT32_READ,f->io_lba,f->sector);if(result!=1)break;
         for(index=0;index<16;++index){
             p=f->sector+index*32u;
+#ifndef LINNET_N58_GUARDED_READONLY_FAT
             if(f->operation==OP_CREATE&&!f->path[f->path_cursor]&&!f->slot_found&&
                (p[0]==0xe5||(!p[0]&&index<15))){
                 f->slot_found=true;f->slot_sector=f->io_lba;f->slot_offset=(uint16_t)(index*32u);
                 f->slot_end=!p[0];
             }
+#endif
             if(!p[0]){
+#ifndef LINNET_N58_GUARDED_READONLY_FAT
                 if(f->operation==OP_CREATE&&!f->path[f->path_cursor]){
                     if(!f->slot_found)return finish(f,LN_FAT32_NO_SPACE);
                     f->state=MUT_BEGIN;return 0;
                 }
+#endif
                 return finish(f,LN_FAT32_NOT_FOUND);
             }
             if(f->system_long_name){
@@ -541,11 +613,17 @@ int ln_fat32_poll(struct ln_fat32*f){
             if((size||(p[11]&16u))&&!cluster_valid(f,cluster))return finish(f,LN_FAT32_CORRUPT);
             if(f->path[f->path_cursor]=='/'){
                 if(!(p[11]&16u))return finish(f,LN_FAT32_NOT_FOUND);
+#ifndef LINNET_N58_GUARDED_READONLY_FAT
                 if(!f->readonly_open&&!directory_register(f,cluster))return finish(f,LN_FAT32_BOUNDS);
+#endif
                 ++f->path_cursor;f->cluster=cluster;f->state=OPEN_NAME;return 0;
             }
+#ifndef LINNET_N58_GUARDED_READONLY_FAT
             if(f->operation==OP_CREATE)return finish(f,LN_FAT32_EXISTS);
+#endif
+#ifndef LINNET_N58_GUARDED_READONLY_FAT
             if((p[11]&16u)&&!f->readonly_open&&!directory_register(f,cluster))return finish(f,LN_FAT32_BOUNDS);
+#endif
             f->file=(struct ln_fat32_file){cluster,size,f->epoch,f->io_lba,(uint16_t)(index*32u),p[11]};
             return finish(f,1);
         }
@@ -554,10 +632,12 @@ int ln_fat32_poll(struct ln_fat32*f){
     case DIRECTORY_NEXT:
         result=next_cluster(f);if(result!=1)break;
         if(f->fat_value>=EOC){
+#ifndef LINNET_N58_GUARDED_READONLY_FAT
             if(f->operation==OP_CREATE&&!f->path[f->path_cursor]){
                 if(!f->slot_found)return finish(f,LN_FAT32_NO_SPACE);
                 f->state=MUT_BEGIN;return 0;
             }
+#endif
             return finish(f,LN_FAT32_NOT_FOUND);
         }
         f->cluster=f->fat_value;f->directory_sector_index=0;f->state=DIRECTORY;return 0;
@@ -591,6 +671,7 @@ verify_chain_cached:
            (f->cache[f->cluster%LN_FAT32_CACHE_SIZE].cluster==f->cluster||
             (f->operation==OP_READ&&f->verified_fat_sector==f->cluster/128u+1u)))goto verify_chain_cached;
         return 0;
+#ifndef LINNET_N58_GUARDED_READONLY_FAT
     case SET_BEGIN:
         if(f->set_index==f->set_count+f->directory_count){
             f->proven_directory_count=f->directory_count;f->proof_base_valid=true;
@@ -632,6 +713,7 @@ set_chain_cached:
         if(++proof_edges<4u&&!f->fat_phase&&
            f->cache[f->cluster%LN_FAT32_CACHE_SIZE].cluster==f->cluster)goto set_chain_cached;
         return 0;
+#endif
     case POSITION:
         if(!f->length)return finish(f,1);
         if(f->skip){
@@ -646,7 +728,9 @@ set_chain_cached:
         f->state=TRANSFER;return 0;
     case TRANSFER:
         if(f->transferred==f->length){
+#ifndef LINNET_N58_GUARDED_READONLY_FAT
             if(f->operation==OP_WRITE){f->state=FLUSH;return 0;}
+#endif
             return finish(f,1);
         }
         if(f->within==512u*f->sectors_per_cluster){
@@ -664,29 +748,63 @@ set_chain_cached:
         if(!index&&bytes==512u&&f->config.sectors_io){
             uint32_t sectors=(f->length-f->transferred)/512u;
             uint32_t cluster_sectors=(512u*f->sectors_per_cluster-f->within)/512u;
-            if(sectors>cluster_sectors)sectors=cluster_sectors;
+#ifdef LINNET_N58_GUARDED_READONLY_FAT
+            uint32_t limit=192u;
+#else
             uint32_t limit=f->operation==OP_READ?192u:8u;
+#endif
+#if defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE) && defined(LINNET_IMAGE_OS)
+            if(f->operation==OP_READ||(f->operation==OP_WRITE&&f->config.update_batch)){
+                /* The completed chain proof records every consecutive edge.
+                 * Bound reads to the existing 16 KiB native run; inactive
+                 * update writes retain their separately admitted workspace. */
+                unsigned prefix=(unsigned)(f->io_lba&7u);
+                if(prefix)limit=8u-prefix;
+                else{
+                    cluster_sectors=proven_run_sectors(f,sectors);
+                    limit=sectors>32u?32u:sectors&~7u;
+                    if(limit<16u)limit=8u;
+                }
+            }
+#endif
+            if(sectors>cluster_sectors)sectors=cluster_sectors;
             if(sectors>limit)sectors=limit;
+#if defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE) && defined(LINNET_IMAGE_OS)
+            if((f->operation==OP_READ||f->config.update_batch)&&sectors>8u)sectors&=~7u;
+#endif
             if(sectors){
                 result=f->config.sectors_io(f->config.context,(enum ln_fat32_io)(f->operation-(OP_READ-LN_FAT32_READ)),f->io_lba,
                     f->buffer+f->transferred,sectors,f->generation);
                 if(result!=1){if(result)result=LN_FAT32_IO;break;}
-                bytes=sectors*512u;f->transferred+=bytes;f->within+=bytes;return 0;
+                bytes=sectors*512u;f->transferred+=bytes;f->within+=bytes;
+#if defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE) && defined(LINNET_IMAGE_OS)
+                if(f->operation==OP_READ||(f->operation==OP_WRITE&&f->config.update_batch)){
+                    uint32_t advance=(f->within-1u)/(512u*f->sectors_per_cluster);
+                    f->cluster+=advance;f->logical_cluster+=advance;
+                    f->within-=advance*512u*f->sectors_per_cluster;
+                    f->seeks[f->logical_cluster%LN_FAT32_CACHE_SIZE]=(struct ln_fat32_seek){
+                        f->file.cluster,f->logical_cluster,f->cluster};
+                }
+#endif
+                return 0;
             }
         }
         if(f->operation==OP_READ||index||bytes<512){
             result=io(f,LN_FAT32_READ,f->io_lba,f->sector);if(result!=1)break;
         }
+#ifndef LINNET_N58_GUARDED_READONLY_FAT
         if(f->operation==OP_WRITE){
             for(uint32_t i=0;i<bytes;++i)f->sector[index+i]=f->buffer[f->transferred+i];
             f->state=WRITE_SECTOR;return 0;
         }
+#endif
 #if defined(__arm__)
         {extern void ln_memory_copy(void *,const void *,uint32_t);ln_memory_copy(f->buffer+f->transferred,f->sector+index,bytes);}
 #else
         for(uint32_t i=0;i<bytes;++i)f->buffer[f->transferred+i]=f->sector[index+i];
 #endif
         f->transferred+=bytes;f->within+=bytes;return 0;
+#ifndef LINNET_N58_GUARDED_READONLY_FAT
     case WRITE_SECTOR:
         result=io(f,LN_FAT32_WRITE,f->io_lba,f->sector);if(result!=1)break;
         bytes=512u-f->within%512u;
@@ -838,6 +956,7 @@ set_chain_cached:
         }
         f->file.cluster=f->new_first;f->file.size=f->new_size;f->file.epoch=f->epoch;
         f->mutation_started=false;return finish(f,1);
+#endif
     default:return finish(f,LN_FAT32_CORRUPT);
     }
     return result<0?finish(f,result):LN_FAT32_BUSY;

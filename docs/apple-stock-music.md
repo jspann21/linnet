@@ -11,11 +11,13 @@ built by `python linnet setup` in a source checkout.
 ## Supported boundary
 
 Media Manager supports Apple library updates on the current Linnet iPod
-families using a writable FAT32 volume:
+families listed below using a writable FAT32 volume. Nano 4G prepares a
+separate Linnet library and does not offer Apple library updates.
 
 | iPod family | Folders available in Apple OS |
 | --- | --- |
 | Fourth-generation monochrome | Music |
+| iPod nano (1st generation) | Music, Photos |
 | Photo / Color | Music, Photos |
 | Video | Music, Photos, Videos |
 | Classic 6G, 6.5G and 7G | Music, Photos, Videos |

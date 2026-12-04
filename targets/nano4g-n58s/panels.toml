@@ -1,0 +1,24 @@
+# Panel identity facts only; no reference implementation or init programs.
+version = 1
+reference_only = true
+qualified = false
+source_review = "https://gerrit.rockbox.org/r/c/rockbox/+/8037"
+source_revision = "541629cb835130036da58d3761e11be867796f14"
+source_path = "firmware/target/arm/s5l8702/ipodnano4g/lcd-nano4g.c"
+source_sha256 = "7b9631f9f8f96c56708e39a3b3c7f0de6c63827b3c99497e51c8526560f75d1c"
+bus_reference_path = "firmware/target/arm/s5l8702/lcd-s5l8702.c"
+bus_reference_sha256 = "6d2dbb6cdec8d98baa484f7350076a5e110ab60f863ff3d1033611f945ec9994"
+read_id_command = 4
+read_id_bytes = 4
+family_byte_index = 1
+family_byte_value = 56
+variant_byte_index = 2
+portrait_width = 240
+portrait_height = 320
+unknown_panel_policy = "unqualified-no-fallback"
+panels = [
+  { id = "B3", variant_byte = 179, separate_initialization_required = true },
+  { id = "C4", variant_byte = 196, separate_initialization_required = true },
+  { id = "D5", variant_byte = 213, separate_initialization_required = true },
+  { id = "E6", variant_byte = 230, separate_initialization_required = true },
+]

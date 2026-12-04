@@ -6,6 +6,7 @@ from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import QDialog, QFrame, QGridLayout, QProgressBar, QScrollArea, QWidget
 
 from tools.content import apple_font, games, media_manager as media, media_trash, publish
+from tools.content.inventory import allows_apple_media
 from tools.content.media_manager import format_size as size
 from tools.studio import media_reader, screen_settings
 
@@ -20,72 +21,96 @@ class DeviceWorkspace:
     def _complete_devices(self, result):
         devices, errors = sorted(result['devices'], key=lambda item: item['drive']), result['errors']
         self.discovery_errors = errors
-        self.hardware_report = result.get('hardware_report')
-        self.link_connection = None
-        if devices and result.get('links'):
-            dialog = QDialog(self); dialog.setWindowTitle('Choose an iPod')
-            layout = box(dialog, margins=(24,24,24,24)); picker = ComboBox()
+        links = result.get('links', [])
+        setups = result.get('setups', [])
+        choices = [('disk', device) for device in devices]
+        choices.extend(('link', link) for link in links)
+        choices.extend(('setup', item) for item in setups)
+        kind, selected = choices[0] if choices else (None, None)
+        if len(choices) > 1 or setups:
+            dialog = QDialog(self)
+            dialog.setWindowTitle('Choose an iPod')
+            layout = box(dialog, margins=(24, 24, 24, 24))
             layout.addWidget(label('Choose an iPod', 'section'))
-            for item in devices:picker.addItem(self.device_title(item),('disk',item))
-            for item in result['links']:
-                picker.addItem(item['target_name']+' · Linnet Link · '+item['serial'][-6:],('link',item))
-            layout.addWidget(picker); layout.addWidget(button('Use this iPod',dialog.accept,'primary'))
-            if dialog.exec() != QDialog.Accepted:return
-            kind, selected = picker.currentData()
-            devices = [selected] if kind=='disk' else []
-            result = dict(result,links=[selected] if kind=='link' else [])
-        if not devices and result.get('links'):
-            links = result['links']
-            selected = links[0]
-            if len(links) > 1:
-                dialog = QDialog(self); dialog.setWindowTitle('Choose an iPod')
-                layout = box(dialog, margins=(24,24,24,24)); picker = ComboBox()
-                for item in links:
-                    picker.addItem(item['target_name'] + ' · ' + item['serial'][-6:], item)
-                layout.addWidget(picker); layout.addWidget(button('Use this iPod',dialog.accept,'primary'))
-                if dialog.exec() != QDialog.Accepted:return
-                selected = picker.currentData()
+            picker = ComboBox()
+            current = (self.hardware_report or {}).get('selected_setup')
+            previous_index = None
+            for index, (kind, item) in enumerate(choices):
+                if kind == 'disk':
+                    title = self.device_title(item)
+                    same = self.same_device(self.identity, item)
+                elif kind == 'link':
+                    endpoint = item['serial'][-6:] if item.get('serial') else f'USB connection {index + 1}'
+                    title = item['target_name'] + ' · Linnet Link · ' + endpoint
+                    same = item == self.link_connection
+                else:
+                    title = 'iPod nano (4th generation) · Resume installation · ' + item['installation_id'][:8]
+                    same = current and current['transaction'] == item['transaction']
+                picker.addItem(title)
+                if same:
+                    previous_index = index
+            if previous_index is not None:
+                picker.setCurrentIndex(previous_index)
+            layout.addWidget(picker)
+            layout.addWidget(button('Use this iPod', dialog.accept, 'primary'))
+            if dialog.exec() != QDialog.Accepted:
+                if previous_index is None:
+                    self.transition_device(None)
+                return
+            kind, selected = choices[picker.currentIndex()]
+        self.hardware_report = result.get('hardware_report')
+        if kind == 'setup':
+            self.transition_device(None, reset=True)
+            self.hardware_report = dict(selected_setup=selected, connection=dict(
+                status='installation', label='iPod nano (4th generation)',
+                title='Installation ready to resume',
+                detail='Choose Resume Nano installation to verify the saved setup and continue. Keep USB connected.'))
+            self.device_name.setText('iPod nano (4th generation)')
+            self.device_info.setText('Installation ready to resume')
+            self.navigate('iPod setup')
+            self.update_controls()
+            self.show_progress('Choose Resume Nano installation to continue the selected setup.')
+            return
+        if kind == 'link':
             self.transition_device(None)
             self.link_connection = selected
             self.device_name.setText(selected['target_name'].replace('Linnet for ',''))
             self.device_info.setText('Connected through Linnet Link')
             self.update_preparation()
-            self.show_progress('Your iPod is connected. Manage startup settings and Linnet builds in iPod setup.')
+            from .media_setup_nano4g import nano_link_mode
+            mode = nano_link_mode(selected)
+            self.show_progress('Nano recovery is connected. Open iPod setup to repair Linnet or check a saved repair.'
+                               if mode == 'recovery' else
+                               'Your iPod is connected. Live details and screenshots are available.'
+                               if mode == 'os' else
+                               'Your iPod is connected. Manage startup settings and Linnet builds in iPod setup.')
             self.navigate('iPod setup'); self.update_controls()
             if errors:
                 self.record_diagnostic('devices', 'DiscoveryError', '; '.join(errors), 'partial')
                 self.show_progress('A connected iPod needs attention. See the message in iPod setup.')
             return
-        if not devices:
+        if kind is None:
             self.transition_device(None)
             self.device_name.setText('No iPod connected'); self.device_info.setText('Connect in Disk Mode')
             if self.hardware_report:
-                self.device_name.setText('Compatibility needs checking' if self.hardware_report['usb'] else 'No iPod connection verified')
+                native = self.hardware_report.get('native_ram') or []
+                recovery = bool(native and native[0].get('execution_role') == 'recovery-candidate')
+                connection = self.hardware_report.get('connection')
+                name = 'Compatibility needs checking' if self.hardware_report['usb'] else 'No iPod connection verified'
+                self.device_name.setText('Linnet Recovery' if recovery else 'Linnet connected' if native else
+                                         connection['title'] if connection else name)
                 self.device_info.setText('See iPod setup for details')
-                self.show_progress(self.hardware_report['summary'])
+                self.show_progress(connection['label'] if connection else
+                                   'See iPod setup' if self.hardware_report['usb'] or errors else 'No iPod found')
                 if errors:self.record_diagnostic('devices', 'DiscoveryError', '; '.join(errors), 'failed')
             elif errors:
                 self.record_diagnostic('devices', 'DiscoveryError', '; '.join(errors), 'failed')
-                self.show_progress('The connected iPod’s storage could not be read. Follow the Disk Mode steps in iPod setup, then choose Refresh.')
+                self.show_progress('iPod storage unavailable')
             else:
                 self.show_progress('Connect your iPod, then choose Refresh.')
             self.navigate('iPod setup')
             return
-        if len(devices) > 1:
-            dialog = QDialog(self); dialog.setWindowTitle('Choose an iPod'); layout = box(dialog, margins=(24, 24, 24, 24))
-            layout.addWidget(label('Choose an iPod', 'section'))
-            layout.addWidget(label('Select by name, drive, model, and serial suffix.', 'muted'))
-            picker = ComboBox()
-            for device in devices:
-                picker.addItem(self.device_title(device), device)
-                if self.same_device(self.identity, device):
-                    picker.setCurrentIndex(picker.count() - 1)
-            layout.addWidget(picker); layout.addWidget(button('Use this iPod', dialog.accept, 'primary'))
-            if dialog.exec() != QDialog.Accepted:
-                return
-            identity = picker.currentData()
-        else:
-            identity = devices[0]
+        identity = selected
         if errors:
             self.record_diagnostic('devices', 'DiscoveryError', '; '.join(errors), 'partial')
             self.notice.setText('Other connected iPods could not be read: ' + '; '.join(errors))
@@ -270,7 +295,8 @@ class DeviceWorkspace:
         section('Device', [(caption, text) for caption, text in (
             ('Serial number', result.get('device_serial')),
             ('Connection', 'Linnet Link' if linked else 'Disk Mode')) if text] + entries((
-                ('USB serial', 'USB serial'), ('Disk ID', 'Disk ID'), ('USB model', 'USB model'),
+                ('USB serial', 'USB serial'), ('USB driver', 'USB connection'),
+                ('Disk ID', 'Disk ID'), ('USB model', 'USB model'),
                 ('USB', 'USB'), ('Volume ID', 'Volume ID'), ('Regulatory model', 'Regulatory'),
                 ('Board', 'Board'), ('Family', 'Family'), ('Region', 'Region'))))
         if result['used_percent'] is not None:
@@ -286,16 +312,20 @@ class DeviceWorkspace:
             ('Drive firmware', 'Drive firmware'), ('Drive serial', 'Drive serial'),
             ('Partition', 'Partition'), ('Sector size', 'Sector'), ('Logical sector', 'Logical sector'),
             ('Physical sector', 'Physical sector'), ('Power state', 'Storage power'),
+            ('Native storage', 'Native storage'), ('Music library', 'Music library'),
             ('Audio', 'Audio'), ('Video', 'Video'), ('Photos', 'Photos'), ('Data', 'Data'),
             ('Trash', 'Trash'), ('Other', 'Other'))))
         section('Software and power', entries((('Software', 'Software'), ('Apple software', 'Apple OS'),
             ('Build', 'Build'), ('Health', 'Health'), ('Build ID', 'Build ID'),
-            ('Battery', 'Battery'), ('USB charge limit', 'USB charge limit'), ('Read', 'Read'))))
+            ('Startup', 'Startup'), ('Confirmed OS slot', 'Confirmed OS slot'),
+            ('Battery', 'Battery'), ('USB power', 'USB power'),
+            ('USB charge limit', 'USB charge limit'), ('Read', 'Read'))))
         caption_width = max((item.sizeHint().width() for item in captions), default=0)
         for item in captions:
             item.setFixedWidth(caption_width)
         content.addStretch()
         layout.addWidget(button('Close', dialog.accept, 'primary'), 0, Qt.AlignRight)
+        self.show_progress('Device details are ready.')
         dialog.exec()
 
     def discover(self):
@@ -346,6 +376,10 @@ class DeviceWorkspace:
     def transition_device(self, identity, *, reset=False):
         """Clear device-derived state while retaining a draft for its own iPod."""
         self.link_connection = None
+        if self.hardware_report and self.hardware_report.get('selected_setup'):
+            self.hardware_report = None
+        self.native_removal_failure = False
+        self.native_software_failure = ''
         self.apple_font_result = None
         if self.same_device(self.identity, identity) and not reset:
             self.identity = identity
@@ -486,7 +520,11 @@ class DeviceWorkspace:
         self.queue_incompatible.setEnabled(convertible)
         self.update_queue_controls()
         self.prepare_button.setEnabled(ready and self.inventory is not None)
-        apple_ready = ready and self.apple_info is not None and self.apple_info['supported']
+        target = self.identity or (self.link_connection or {}).get('identity') or {}
+        apple_media = allows_apple_media(target.get('target_id'))
+        self.apple_card.setVisible(apple_media)
+        self.online_artwork.setEnabled(apple_media and not self.busy)
+        apple_ready = apple_media and ready and self.apple_info is not None and self.apple_info['supported']
         self.apple_choose.setEnabled(apple_ready)
         self.apple_update.setText('Retry update' if apple_ready and
                                   self.apple_info.get('can_update') and
@@ -533,9 +571,9 @@ class DeviceWorkspace:
         if self.busy:
             return
         if self.link_connection:
-            from tools.studio.media_link import read_details
             connection = dict(self.link_connection, identity=dict(self.link_connection['identity']))
-            self.work('device_details', lambda: read_details(connection), 'Reading iPod details…')
+            self.work('device_details', lambda: media_reader.read('link-details', identity=connection),
+                      'Reading iPod details…')
             return
         if not self.identity or not self.device_connected:
             return

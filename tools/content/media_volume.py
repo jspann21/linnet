@@ -6,6 +6,7 @@ import os
 import re
 import stat
 import subprocess
+import time
 from .guard import guarded_path as _plain, inspect_target, require_same_target as _same_target
 from .host_state import (
     cache_directory as _cache_directory,
@@ -15,10 +16,11 @@ from .host_state import (
     media_state_root,
     save_json as _save,
 )
-from .inventory import KINDS, extensions, skipped_paths as _skipped_paths, source_folders
+from .inventory import APPLE_PHOTO_DIRECTORIES, allows_apple_media, KINDS, extensions, skipped_paths as _skipped_paths, source_folders
 from .media_options import target_args
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from tools.inspect.windows_runtime import powershell_executable
 
 
 _RETAIL_ADOPTION = None
@@ -45,6 +47,9 @@ foreach ($disk in @(Get-CimInstance -Namespace root/Microsoft/Windows/Storage -C
  }
  catch {$errors+=@{drive="Disk $($disk.Number)";message=[string]$_};continue}
  foreach ($partition in $partitions) {
+  # Leave a whole-disk placeholder reported as FAT16 to the compatibility report.
+  if ($disk.FriendlyName -eq 'Apple iPod' -and $partition.Offset -eq 0 -and
+      $partition.Size -eq $disk.Size -and $partition.MbrType -eq 4) {continue}
   $drive=[string]$partition.DriveLetter+':'
   try {
    $logical=Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='"+$drive+"'")
@@ -60,7 +65,7 @@ ConvertTo-Json -InputObject @{items=@($items);errors=@($errors)} -Compress
 """.replace('NATIVE_NAMES',json.dumps(names).replace("'","''"))
     for attempt in range(2):
         try:
-            result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            result = subprocess.run([powershell_executable(), "-NoProfile", "-NonInteractive", "-Command", script],
                                     capture_output=True, text=True, timeout=30,
                                     creationflags=subprocess.CREATE_NO_WINDOW)
             break
@@ -147,7 +152,7 @@ def _identify(identity, detected=None):
         raise RuntimeError("USB and mounted storage target identities disagree")
     spec = TARGETS[detected["target_id"]]
     retail = dict(detected["retail_os"])
-    if identity.get("native_target_id"):
+    if native_target and allows_apple_media(native_target):
         # Native USB identifies the running board. Retained Apple SysInfo is
         # optional display metadata and never decides the target identity.
         try:
@@ -188,7 +193,7 @@ def _identify(identity, detected=None):
                              f"{detected['retail_usb']['vid']:04X}:{detected['retail_usb']['pid']:04X}"),
                 media_profile=media_profile(detected["target_id"]))
     result.update({key: value for key, value in product.items() if key != 'target_id'})
-    if identity.get("native_target_id"):
+    if native_target and allows_apple_media(native_target):
         result["media_cache_disk_serial"], result["media_cache_volume_scope"] = _retail_cache_identity(result)
     if detected.get("identity_source") == "apple-usbstor":
         result["usb_serial_source"] = "apple-usbstor"
@@ -262,6 +267,57 @@ def refresh(identity):
     return current
 
 
+def reconnect_music_volume(identity, *, cancelled, progress):
+    """Recover a lost native Disk Mode mount before retrying music preparation."""
+    from .guard import guard_volume
+    from .native_copy import uses_nand_journal
+    serial = identity.get("linnet_usb_serial")
+    # Only the serial Link devices can resume this read on their existing
+    # FAT volume. The Nano 4G requires a new, confirmed native media handoff.
+    if (not serial or identity.get("native_target_id") != identity.get("target_id") or
+            uses_nand_journal(identity) or cancelled()):
+        return False
+    try:
+        guard_volume(identity)
+    except OSError as error:
+        if (getattr(error, "winerror", None) or error.errno) not in (2, 3, 15, 21, 433, 1005, 1167):
+            return False
+    else:
+        return False
+
+    from tools.link.campaign import connect, wait_ready
+    from tools.link.identity import CAP_REBOOT_DISK
+    from tools.link.session import AmbiguousCommand
+    try:
+        ready = wait_ready(serial, library=True, timeout=45)
+    except TimeoutError:
+        return False
+    if ready["identity"]["target_id"] != identity["target_id"] or cancelled():
+        return False
+    session, _, current = connect(serial_number=serial)
+    try:
+        if (cancelled() or current["target_id"] != identity["target_id"] or
+                current["image_kind"] != "os" or not current["capabilities"] & CAP_REBOOT_DISK):
+            return False
+        progress("Reconnecting the iPod to resume reading its music…")
+        try:
+            session.reboot("disk")
+        except AmbiguousCommand:
+            pass  # Observe the volume. Replaying the reboot could interrupt the remount.
+    finally:
+        session.close()
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline and not cancelled():
+        try:
+            guard_volume(identity)
+        except OSError:
+            time.sleep(.25)
+            continue
+        _same_target(identity, inspect_target(**target_args(identity)))
+        return True
+    return False
+
+
 def skip_files(identity, items):
     """Persist supported iPod source files that should be omitted from preparation."""
     identity = refresh(identity)
@@ -279,14 +335,19 @@ def skip_files(identity, items):
             raise ValueError("Unknown media folder")
         path = Path(value).resolve()
         retail_photo = False
-        if kind == 'Photos' and path.is_relative_to(root / 'Photos' / '@iTunes'):
+        if kind == 'Photos' and not allows_apple_media(identity['target_id']) and path.is_relative_to(root / 'Photos'):
+            parts = path.relative_to(root / 'Photos').parts
+            if parts and parts[0].casefold() in APPLE_PHOTO_DIRECTORIES:
+                raise ValueError('Apple photo folders are outside the Nano’s Linnet library.')
+        if (allows_apple_media(identity['target_id']) and kind == 'Photos' and
+                path.is_relative_to(root / 'Photos' / '@iTunes')):
             if retail_photo_paths is None:
                 from .retail_media import images
                 retail_photo_paths = {root / photo['relative'] for photo in images(root)}
             retail_photo = path in retail_photo_paths
         if not retail_photo and (not path.is_file() or path.suffix.lower() not in extensions(kind)):
             raise ValueError(f"This is not a supported {kind.lower()} file: {path}")
-        if not any(path.is_relative_to(folder.resolve()) for folder in source_folders(root, kind)):
+        if not any(path.is_relative_to(folder.resolve()) for folder in source_folders(root, kind, target_id=identity['target_id'])):
             raise ValueError(f"The file is outside this iPod's {kind} sources: {path}")
         relative = path.relative_to(root).as_posix()
         values = skipped.setdefault(kind, [])

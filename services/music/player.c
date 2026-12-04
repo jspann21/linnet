@@ -15,7 +15,7 @@ _Static_assert(0x100000u+2u*PLAYER_COMPRESSED_CACHE_BYTES+
     (LINNET_AUDIO_RING_FRAMES+1152u)*4u<=LINNET_STAGE_CAPACITY,
     "compressed read cache overlaps PCM staging");
 #endif
-#if !defined(LINNET_PROFILE_RELEASE)
+#if !defined(LINNET_PROFILE_RELEASE) || defined(LINNET_N58_LINK_CANDIDATE)
 #include "kernel/development.h"
 #endif
 #define PLAYER_DECODE_FRAMES 1152u
@@ -596,7 +596,7 @@ bool ln_player_open_configured(const char *name,uint64_t bytes,uint64_t position
     if(video_firmware_owned)return false;
 #endif
     if(state.phase!=LN_PLAYER_IDLE||ln_storage_busy()||!ln_storage_mounted())return false;
-#if !defined(LINNET_PROFILE_RELEASE)
+#if !defined(LINNET_PROFILE_RELEASE) || defined(LINNET_N58_LINK_CANDIDATE)
     if(ln_development_stage_busy())return false;
 #endif
     struct ln_dsp dsp;if(!prepare_dsp(&dsp,config,config_rate))return false;

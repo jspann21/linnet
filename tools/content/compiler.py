@@ -363,6 +363,12 @@ def compile_system(root, output, configpath=None, target_override=None):
             if len(callbacks)>16: raise ContentError('at most16 native callbacks')
         entry = screen_root/app_id/'screen.tsx' if native_screens else path.parent/app['entry']
         nodes,focus=compile_tsx(read(entry).decode('utf-8'),colors,width if native_screens else REFERENCE_WIDTH,height if native_screens else REFERENCE_HEIGHT)
+        if app_id == 'linnet.system.battery':
+            battery = resolve_target(target_manifest)
+            for node in nodes:
+                node['text'] = node['text'].replace('{step}', str(battery['battery_capacity_step_mah']))
+                node['items'] = [item.replace('{capacity}', str(battery['battery_capacity_mah']))
+                                 for item in node['items']]
         scenes.append(dict(id=app_id,title=title,nodes=nodes,count=len(nodes),focus_node=focus))
     for scene in scenes:
         for node in scene['nodes']:
@@ -461,12 +467,12 @@ def compile_system(root, output, configpath=None, target_override=None):
             variant['metrics']=dict(
                 row_height=max(font['height'],(variant['metrics']['row_height']*height+REFERENCE_HEIGHT//2)//REFERENCE_HEIGHT),
                 padding=(variant['metrics']['padding']*width+REFERENCE_WIDTH//2)//REFERENCE_WIDTH)
-        if target in ('classic6g-n25', 'video5g-m25', 'photo4g-p98'):
+        grid = target_manifest.get('photo_grid')
+        if grid:
+            top, columns, rows = grid['header_height'], grid['columns'], grid['rows']
             for scene in variant['scenes']:
                 if scene['id'] != 'linnet.system.photos-grid': continue
-                top = 21 if target == 'photo4g-p98' else 24
-                columns, rows = (5, 3) if target == 'classic6g-n25' else (6, 5) if target == 'video5g-m25' else (5, 5)
-                grid_top = top + (24 if target == 'classic6g-n25' else 0)
+                grid_top = top + grid['count_height']
                 row_height = (height - grid_top) // rows
                 for node in scene['nodes']:
                     if node['kind'] == 11:
@@ -477,12 +483,12 @@ def compile_system(root, output, configpath=None, target_override=None):
                     elif node['kind'] == 9:
                         node.update(x=width-10, y=grid_top, w=10, h=row_height*rows)
                     elif node['text'] == 'Photo count':
-                        node.update(x=8, y=top, w=width-16, h=24)
-                        if target != 'classic6g-n25': node['flags'] |= 2
+                        node.update(x=8, y=top, w=width-16, h=grid['count_height'] or 24)
+                        if not grid['count_height']: node['flags'] |= 2
                     elif node['text'] == 'Photo count background':
                         # The full-width count band covers theme side chrome.
-                        node.update(x=0, y=top, w=width, h=24)
-                        if target == 'classic6g-n25': node['flags'] &= ~2
+                        node.update(x=0, y=top, w=width, h=grid['count_height'] or 24)
+                        if grid['count_height']: node['flags'] &= ~2
         if variant['layout']=='classic-split':
             place_classic_split_home(variant['scenes'],width,height)
         if monochrome:

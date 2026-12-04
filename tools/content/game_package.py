@@ -8,6 +8,9 @@ from tools.studio.targets import target_spec
 
 ABI = LAYOUT = 1
 SLOT_OFFSET, SLOT_BYTES = 0x7c0000, 0x40000
+
+def slot_offset(spec):
+    return min(SLOT_OFFSET, spec['os_capacity_bytes'] - SLOT_BYTES)
 HEADER_BYTES, CATALOGUE_MAX, ROW_BYTES = 256, 128, 256
 ID_PATTERN = re.compile(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+', re.ASCII)
 FILE_PATTERN = re.compile(r'[A-Z0-9]{8}\.LGM', re.ASCII)
@@ -64,7 +67,7 @@ def package(payload, *, target, game_id, title, description='', bss=0, entry=0,
         raise ValueError('Game payload, memory, entry, capabilities or stack exceeds format limits')
     header = bytearray(256)
     struct.pack_into('<16I', header, 0, 0x4d474e4c, 1, 256, spec['image_target'], ABI, LAYOUT,
-                     spec['load_address']+SLOT_OFFSET, len(payload), bss, entry,
+                     spec['load_address']+slot_offset(spec), len(payload), bss, entry,
                      capabilities, builtin, zlib.crc32(payload), stack,text,schema)
     header[64:128] = _text(game_id,64)
     header[128:168] = _text(title,40)
@@ -94,7 +97,7 @@ def inspect(data, target=None):
         raise ValueError('Game title is empty')
     if target is not None:
         spec=target_spec(target)
-        if not spec['capabilities'].get('games',False) or number != spec['image_target'] or load != spec['load_address']+SLOT_OFFSET:
+        if not spec['capabilities'].get('games',False) or number != spec['image_target'] or load != spec['load_address']+slot_offset(spec):
             raise ValueError('Game package belongs to a different device')
     return dict(id=game_id,title=title,description=description,target=number,load=load,
                 payload=length,bss=bss,entry=entry,capabilities=caps,builtin=builtin,

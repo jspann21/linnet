@@ -111,7 +111,8 @@ def describe(value: str) -> dict:
         ('staging', 'stage_address', 'stage_bytes'),
         ('recovery', 'recovery_snapshot_address', 'recovery_snapshot_bytes'),
         ('retained', 'mailbox_address', 'mailbox_bytes'))}
-    return dict(target_id=target, build_enabled=spec.get('build_enabled', True),
+    return dict(target_id=target, build_enabled=spec.get('build_enabled', True) and not spec.get('firmware_source_blocker'),
+                firmware_source_blocker=spec.get('firmware_source_blocker'),
                 bringup_blocker=spec.get('bringup_blocker'),
                 manifest=f'targets/{target}/target.toml', system_config=_path(system),
                 prerequisites_missing=sorted(set(missing)), placeholders=placeholders,

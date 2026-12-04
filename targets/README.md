@@ -7,6 +7,10 @@ iPod's marketing name alone.
 See [hardware support](../docs/hardware.md) for current targets, tested devices,
 and features.
 
+The [Nano 4G target](nano4g-n58s/README.md) uses its own native installation,
+player update, and Apple restoration paths. The Media Manager workflow is
+described in [Nano 4G installation](../docs/media-manager.md#nano-4g-installation).
+
 ## Inspect or scaffold a target
 
 ```console
@@ -74,8 +78,8 @@ remain under the invocation's `out/` directory.
 Populate `[retail]` from observed USB and device records. Labels and volume names
 alone are insufficient.
 
-The automatic installer currently enables only the `ipod-directory` layout.
-Classic's `s5l-nor` path is separate. A target-specific maintenance writer must
+The firmware-directory installer handles `ipod-directory` targets. Classic
+uses the `s5l-nor` path. Nano 4G uses its native NAND installer. A target-specific maintenance writer must
 retain its admission checks; ordinary A/B OS updates are shared.
 
 See [bootstrap tooling](../docs/bootstrap-tooling.md) and

@@ -70,7 +70,7 @@ def read(action, *, identity=None, photo_dimension=640, verification='metadata',
     from tools.content.media_manager import Cancelled
     from tools.studio.targets import ROOT
 
-    if action not in ('devices', 'scan', 'support'):
+    if action not in ('devices', 'scan', 'support', 'link-details'):
         raise ValueError('Unknown device read operation')
     if cancelled():
         raise Cancelled()
@@ -97,6 +97,8 @@ def read(action, *, identity=None, photo_dimension=640, verification='metadata',
                 while True:
                     if cancelled():
                         raise Cancelled()
+                    if action == 'link-details' and time.monotonic() - started >= 25:
+                        raise RuntimeError('Reading live iPod details timed out. Refresh before trying again.')
                     if progress:
                         try:
                             update = json.loads(status.read_text(encoding='utf-8'))
@@ -149,7 +151,7 @@ def main(arguments=None):
                 raise RuntimeError('The iPod read worker was not started by its window.')
             time.sleep(0.05)
         options = json.loads(request.read_text(encoding='utf-8'))
-        from tools.content import media_manager as media, media_status, publish
+        from tools.content import media_manager as media, media_status
         if options['action'] == 'devices':
             try:
                 value = media.discover(detailed=True)
@@ -161,12 +163,22 @@ def main(arguments=None):
             except (OSError,RuntimeError,ValueError) as error:
                 value['links'] = []
                 value['errors'].append(str(error))
-            if not value['devices'] and not value['links']:
+            value['setups'] = []
+            if sys.platform == 'win32':
+                from tools.studio.nano4_native_setup import connected_setups
+                try:
+                    value['setups'] = connected_setups(value['links'])
+                except (OSError, RuntimeError, ValueError) as error:
+                    value['errors'].append(str(error))
+            if not value['devices'] and not value['links'] and not value['setups']:
                 from tools.studio.device_support import collect
                 value['hardware_report'] = collect(discovery=value)
         elif options['action'] == 'support':
             from tools.studio.device_support import collect
             value = collect(identity=options['identity'])
+        elif options['action'] == 'link-details':
+            from tools.studio.media_link import read_details
+            value = read_details(options['identity'])
         elif options['action'] == 'scan':
             status = response.with_name('progress.json')
             last_update, last_stage = 0.0, None
@@ -186,16 +198,9 @@ def main(arguments=None):
                     pass  # Optional progress must not interrupt the scan.
                 last_update, last_stage = now, stage
             identity = options['identity']
-            progress('Checking the connected iPod…')
-            media._volume_guard(identity)
-            from tools.content.retail_media import check_tracks_access
-            progress('Checking access to the Apple music library…')
-            check_tracks_access(identity['root'])
             progress('Checking for interrupted media updates…')
-            pending = publish.pending_publications(identity)
-            value = (dict(publication_recovery_pending=True, identity=media.refresh(identity), groups=pending)
-                     if pending else media_status.inspect(identity, options['photo_dimension'], options['verification'],
-                                                          progress=progress))
+            value = media_status.inspect(identity, options['photo_dimension'], options['verification'],
+                                         progress=progress, check_publications=True)
             progress('Returning collection scan results…')
         else:
             raise ValueError('Unknown device read operation')

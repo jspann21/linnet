@@ -1,5 +1,14 @@
 #include "services/display/preferences.h"
 #include "kernel/runtime.h"
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+#include "boot/include/linnet_boot.h"
+#include "hal/s5l8720/disk_mode.h"
+#include "hal/s5l8720/display_status.h"
+#include "hal/s5l8720/os_usb.h"
+#include "hal/s5l8720/recovery.h"
+#include "hal/s5l8720/startup_trace.h"
+#include "targets/nano4g-n58s/battery.h"
+#endif
 #include "kernel/executive.h"
 #include "kernel/shell.h"
 #include "kernel/wheel_motion.h"
@@ -21,6 +30,9 @@
 #include "hal/api/input.h"
 #include "hal/api/power.h"
 #include "hal/api/display.h"
+#if defined(LINNET_SOC_S5L8720)
+#include "hal/s5l8720/storage_schedule.h"
+#endif
 #include "hal/api/recovery.h"
 #if defined(LINNET_BATTERY_GUARD)
 #include "services/power/battery.h"
@@ -51,6 +63,8 @@ static bool photo_resume_loaded;
 #if !defined(LINNET_PROFILE_RELEASE)
 #include "hal/api/recovery.h"
 #include "hal/api/usb.h"
+#elif defined(LINNET_N58_LINK_CANDIDATE)
+#include "hal/api/recovery.h"
 #endif
 #if defined(LINNET_STORAGE)
 #include "services/storage/storage.h"
@@ -87,20 +101,27 @@ static void shutdown_activity(void){shutdown_idle_us=0;shutdown_sample_at=ln_tim
 static uint32_t text_scroll_at=UINT32_MAX,palette_at=UINT32_MAX;
 #endif
 static uint32_t brightness=100;
-#if defined(LINNET_HARDWARE_CLICKER)
+#if defined(LINNET_CLICK_FEEDBACK)
 static void click_feedback_stop(void){
-    ln_platform_click_stop();ln_audio_click_stop();
+#if defined(LINNET_HARDWARE_CLICKER)
+    ln_platform_click_stop();
+#endif
+    ln_audio_click_stop();
 }
 static void click_feedback(void){
     uint8_t tone=ln_display_click_tone(),volume=ln_display_click_volume();
     if(tone==1u||!volume){click_feedback_stop();return;}
     uint8_t output=ln_display_click_output();
+#if defined(LINNET_HARDWARE_CLICKER)
     bool speaker=output==LN_CLICK_BOTH||output==LN_CLICK_SPEAKER||
         (output==LN_CLICK_AUTO&&!shell->headphones);
+#endif
     bool headphones=shell->headphones&&(output==LN_CLICK_BOTH||output==LN_CLICK_HEADPHONES||output==LN_CLICK_AUTO);
     /* A cold headphone sink may need codec setup; start it before the piezo. */
     if(headphones)ln_audio_click(tone,volume,ln_music_output_volume());else ln_audio_click_stop();
+#if defined(LINNET_HARDWARE_CLICKER)
     if(speaker)ln_platform_click(tone,volume);else ln_platform_click_stop();
+#endif
 }
 #endif
 static uint32_t backlight_deadline,backlight_timeout=30000000u;
@@ -126,6 +147,11 @@ static uint32_t shutdown_deadline;
 static bool shutdown_tracking;
 #define LINNET_SHUTDOWN_HOLD_US 2000000u
 static bool sleeping, dirty, ready;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+static bool player_standby,standby_backlight_pending;
+static uint32_t standby_buttons;
+static uint8_t standby_sources;
+#endif
 #if LINNET_RUNTIME_POWER_POLICY
 void ln_runtime_power_begin(void){
     bool busy=!ready||!first_frame_ready||dirty||executive.used||ln_display_busy()||animation_left||shutdown_tracking;
@@ -197,12 +223,21 @@ void ln_runtime_idle_clock_diagnostics(uint32_t output[4]){
 #endif
 static bool wake(void);
 static void backlight_restore(void){
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    if(standby_backlight_pending){
+        if(!ln_n58_display_ready(true))return;
+        standby_backlight_pending=false;
+    }
+#endif
     backlight_idle=backlight_off;
     backlight_deadline=ln_time_us()+backlight_timeout;
     ln_power_backlight(!sleeping&&!backlight_off&&brightness!=0,
         backlight_off?0u:(uint8_t)((brightness*255u+50u)/100u));
 }
 static void backlight_activity(void){
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    if(player_standby)return;
+#endif
     if(sleeping&&!wake())return;
     backlight_deadline=ln_time_us()+backlight_timeout;
     if(backlight_idle!=backlight_off)backlight_restore();
@@ -268,7 +303,7 @@ static bool scene_is(uint32_t id){
 }
 #endif
 static uint32_t generation(void){
-#if defined(LINNET_PROFILE_RELEASE)
+#if defined(LINNET_PROFILE_RELEASE) && !defined(LINNET_N58_LINK_CANDIDATE)
     return 0;
 #else
     return ln_recovery_generation();
@@ -460,7 +495,7 @@ static void apply(uint32_t kind,int32_t value){
        (kind==LN_INPUT_HEADPHONE&&((value!=0)!=(shell->headphones!=0))))
         ln_music_search_cancel_frame_defer();
 #endif
-#if defined(LINNET_HARDWARE_CLICKER)
+#if defined(LINNET_CLICK_FEEDBACK)
     uint32_t feedback_pressed=kind==LN_INPUT_BUTTON?((uint32_t)value&~shell->buttons):0;
     /* Transport commands must not enqueue a tone that Pause can cut short
      * or a track change happens to cancel. Navigation keeps its feedback. */
@@ -569,8 +604,11 @@ static void apply(uint32_t kind,int32_t value){
     if(kind==LN_INPUT_BUTTON&&!shell->hold&&(scene_is(LN_UI_SCENE_BATTERY)||scene_is(LN_UI_SCENE_SHUTDOWN))){
         uint32_t pressed=(uint32_t)value&~shell->buttons;
         if(pressed&(LN_BUTTON_SELECT|LN_BUTTON_NEXT|LN_BUTTON_PREV)){
-            if(scene_is(LN_UI_SCENE_BATTERY))(void)ln_battery_capacity_adjust((pressed&LN_BUTTON_PREV)?-1:1);
-            else if(scene_is(LN_UI_SCENE_SHUTDOWN)){
+            if(scene_is(LN_UI_SCENE_BATTERY)){
+#ifndef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+                (void)ln_battery_capacity_adjust((pressed&LN_BUTTON_PREV)?-1:1);
+#endif
+            }else if(scene_is(LN_UI_SCENE_SHUTDOWN)){
                 if(shell->selected<2u)(void)ln_auto_shutdown_adjust(shell->selected==1u,(pressed&LN_BUTTON_PREV)?-1:1);
                 else if(pressed&LN_BUTTON_PREV)(void)ln_ui_back(shell);
                 else (void)ln_ui_show(shell,"linnet.system.battery");
@@ -650,9 +688,15 @@ static void apply(uint32_t kind,int32_t value){
                     if(ln_music_sound_enter(row)){sound_parent_first=first;shell->selected=0;shell->first_visible[shell->scene]=0;}}
             }else{
                 (void)ln_music_sound_adjust(row,(pressed&LN_BUTTON_PREV)?-1:1);
-#if defined(LINNET_HARDWARE_CLICKER)
-                if(ln_sound_menu_click(ln_music_sound_action(row))){
-                    click_feedback_stop();click_feedback();
+#if defined(LINNET_CLICK_FEEDBACK)
+                uint32_t sound_action=ln_music_sound_action(row);
+                if(ln_sound_menu_click(sound_action)){
+                    click_feedback_stop();
+#if LINNET_RETAIL_CLICKER_ROUTING || defined(LINNET_HEADPHONE_CLICK_STANDBY)
+                    /* Change routing before the next navigation click opens the headphone output. */
+                    if(sound_action==LN_SOUND_CLICKER||sound_action==LN_SOUND_CLICK_VOLUME)
+#endif
+                        click_feedback();
                 }
 #endif
             }
@@ -698,7 +742,7 @@ static void apply(uint32_t kind,int32_t value){
         if(kind==LN_INPUT_WHEEL&&scene_is(LN_UI_SCENE_MUSIC))music_window_pending=true;
 #endif
     }
-#if defined(LINNET_HARDWARE_CLICKER)
+#if defined(LINNET_CLICK_FEEDBACK)
     /* Feedback follows a changed selection, including service-owned lists.
      * Contact, clamped movement and handled wheel events without navigation
      * (clock editing, music volume, photo zoom) do not count as scrolled items. */
@@ -715,7 +759,7 @@ static void apply(uint32_t kind,int32_t value){
 #endif
 #if defined(LINNET_NATIVE_UI)
     if(before!=shell->scene){
-#if defined(LINNET_HARDWARE_CLICKER)
+#if defined(LINNET_CLICK_FEEDBACK)
         /* Do not carry a menu click into gameplay. */
         if(scene_is(LN_UI_SCENE_GAME_PLAY))click_feedback_stop();
 #endif
@@ -788,7 +832,47 @@ static bool stop_documents(void){
 }
 #endif
 #if defined(LINNET_STORAGE)
-static _Noreturn void restart(bool disk_mode){
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+/* The Link callback has already retired its ACK. Run the transition from
+ * the outer executive after all of its USB and service stack frames return. */
+static bool disk_requested,startup_disk_requested;
+void ln_runtime_request_disk_mode(void){disk_requested=true;ln_runtime_restart();}
+extern uint8_t __player_data[],__player_data_end[],__player_defaults[],__player_bss[],__player_bss_end[];
+static uint32_t player_defaults_crc;
+void ln_runtime_save_player_defaults(void){
+    size_t bytes=(uintptr_t)__player_data_end-(uintptr_t)__player_data;
+    __builtin_memcpy(__player_defaults,__player_data,bytes);
+    player_defaults_crc=ln_crc32(__player_data,bytes);
+}
+static void resume_player(void){
+    size_t bytes=(uintptr_t)__player_data_end-(uintptr_t)__player_data;
+    if(ln_crc32(__player_defaults,bytes)!=player_defaults_crc)ln_n58_disk_return_failed(LN_N58_DISK_DEFAULTS);
+    __builtin_memset(__player_bss,0,(uintptr_t)__player_bss_end-(uintptr_t)__player_bss);
+    __builtin_memcpy(__player_data,__player_defaults,bytes);
+    if(ln_display_busy()||!ln_display_framebuffer())ln_n58_disk_return_failed(LN_N58_DISK_PANEL);
+    if(!ln_n58_os_usb_init())ln_n58_disk_return_failed(LN_N58_DISK_LINK);
+#ifdef LINNET_NATIVE_UI
+    ln_display_settings_init();display_settings_revision=ln_display_settings_revision();
+    clock_save_presented=false;update_status_at=0;
+#endif
+#ifdef LINNET_FILES
+    ln_files_init();
+#endif
+#ifdef LINNET_VIDEO
+    ln_video_init();video_requested=video_resume_loaded=video_from_files=false;video_selected_path=0;
+#endif
+#ifdef LINNET_PHOTOS
+    ln_photos_init();photo_resume_loaded=false;
+#endif
+#ifdef LINNET_AUDIO
+    ln_music_init();
+#endif
+    ln_exec_init(&executive);ln_input_snapshot(&input);first_frame_ready=false;
+    if(!reset_shell())ln_n58_disk_return_failed(LN_N58_DISK_SHELL);
+    backlight_restore();dirty=ready=true;
+}
+#endif
+static void restart(bool disk_mode){
     ready=false;shutdown_tracking=false;animation_left=0;
 #if defined(LINNET_NATIVE_UI)
     if(!ln_games_quiesce(true))ln_panic(34,7,0);
@@ -808,14 +892,39 @@ static _Noreturn void restart(bool disk_mode){
 #if defined(LINNET_NATIVE_UI)
     if(!save_display_settings())ln_panic(34,3,0);
 #endif
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    if(disk_mode){
+#ifdef LINNET_AUDIO
+        if(!ln_audio_stop())ln_panic(34,2,0);
+#endif
+        if(ln_storage_disk_mode()){resume_player();return;}
+    }else (void)ln_storage_restart();
+#else
     if(disk_mode)(void)ln_storage_disk_mode();else (void)ln_storage_restart();
+#endif
     ln_panic(34,1,0);
 }
 #endif
 void ln_runtime_restart_step(void){
 #if defined(LINNET_STORAGE)
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    if(ready&&startup_disk_requested&&ln_storage_startup_complete()){
+        if(!ln_storage_mounted())startup_disk_requested=false;
+        else if(ln_n58_recovery_os_confirmed()&&ln_storage_quiesce_ready()){
+            startup_disk_requested=false;
+            ln_runtime_request_disk_mode();
+        }
+    }
+#endif
     if(ready&&restart_requested){
-        if(!ln_storage_busy())restart(false);
+        if(!ln_storage_busy()){
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+            bool disk=disk_requested;restart_requested=disk_requested=false;
+            restart(disk);return;
+#else
+            restart(false);
+#endif
+        }
         if(ln_time_us()-restart_started>=30000000u)ln_panic(34,6,0);
     }
 #endif
@@ -844,10 +953,13 @@ static _Noreturn void shutdown(bool save_settings){
     if(save_settings&&!save_display_settings())shutdown_failed(11);
 #endif
     if(!ln_storage_quiesce())shutdown_failed(8);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    if(!ln_n58_recovery_os_quiesce())shutdown_failed(15);
+#endif
 #endif
     if(!ln_display_quiesce())shutdown_failed(1);
     if(!ln_platform_audio_idle())shutdown_failed(2);
-#if !defined(LINNET_PROFILE_RELEASE)
+#if !defined(LINNET_PROFILE_RELEASE) && !defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE)
     if(!ln_usb_stop())shutdown_failed(3);
 #endif
     ln_core_watchdog_disarm();
@@ -866,14 +978,135 @@ static _Noreturn void shutdown(bool save_settings){
 }
 static bool wake(void){
     if(!sleeping)return true;
-#if defined(LINNET_STORAGE)
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    if(!player_standby&&!ln_storage_resume())return false;
+#elif defined(LINNET_STORAGE)
     if(!ln_storage_resume())return false;
 #endif
     if(!ln_power_wake())return false;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    if(player_standby){
+        player_standby=false;
+        ln_n58_display_standby(false);
+        standby_backlight_pending=true;
+        standby_buttons=input.buttons;
+        input.wheel_delta=0;
+        ln_wheel_motion_reset(&wheel_motion);
+        shutdown_activity();
+        ln_ui_refresh(shell);
+        dirty=true;
+    }
+#endif
     sleeping=false;++wake_count;wake_at=0;
     backlight_restore();
     return true;
 }
+static void player_power_off(void){
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    /* The backlight goes dark immediately. The LCD owner finishes an
+     * in-flight frame before sending the panel's off and sleep commands. */
+    if(sleeping)return;
+    /* Battery power uses the existing complete quiesce and PMU shutdown.
+     * External power retains the responsive standby and wake behavior. */
+    if(!ln_power_sources())shutdown(true);
+    if(!ln_power_sleep())return;
+    ln_n58_display_standby(true);
+    standby_backlight_pending=false;
+    player_standby=sleeping=true;
+    standby_buttons=input.buttons;
+    standby_sources=ln_power_sources();
+    shutdown_tracking=false;
+    animation_left=0;
+    ++sleep_count;
+#if defined(LINNET_AUDIO)
+    (void)ln_music_sleep_adjust(3,1);
+#if defined(LINNET_VIDEO)
+    if(ln_video_active())ln_video_pause(true);
+    else
+#endif
+    {
+        struct ln_player_status player;
+        ln_player_snapshot(&player);
+        if(ln_music_loading()||
+           (player.phase!=LN_PLAYER_PAUSE&&ln_player_busy()&&!ln_player_pause(true)))
+            ln_music_stop();
+    }
+#endif
+#if defined(LINNET_PHOTOS)
+    if(ln_photos_slideshow_active())ln_photos_slideshow(false);
+#endif
+#if defined(LINNET_NATIVE_UI)
+    ln_games_audio_stop();
+#endif
+#else
+    shutdown(true);
+#endif
+}
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+static void standby_input(bool was_held){
+    uint8_t sources=ln_power_sources();
+    bool connected=(sources&~standby_sources)!=0;
+    standby_sources=sources;
+    if(!input.hold){
+        /* Unlocking reveals the last wheel sample. Require a fresh button. */
+        if(was_held)standby_buttons=input.buttons;
+        standby_buttons&=input.buttons;
+    }
+    if(connected||(!input.hold&&(input.buttons&~standby_buttons)))(void)wake();
+}
+static void nano_play_button(void){
+    standby_buttons&=input.buttons;
+    uint32_t pressed=input.buttons&~standby_buttons;
+    if(!input.hold&&pressed==LINNET_BUTTON_PLAY){
+        if(!shutdown_tracking){
+            shutdown_tracking=true;
+            shutdown_deadline=ln_time_us()+LINNET_SHUTDOWN_HOLD_US;
+        }
+    }else if(shutdown_tracking){
+        shutdown_tracking=false;
+        if(!input.hold&&!pressed)apply(LN_INPUT_BUTTON,LN_BUTTON_PLAY);
+    }
+    /* Deliver a short Play tap on release. The hold gesture consumes its tap. */
+    apply(LN_INPUT_BUTTON,(int32_t)buttons(pressed&~LINNET_BUTTON_PLAY));
+}
+static void nano_startup_menu(void){
+    enum { LINNET=1, DISK_MODE=4, OPTIONS=(1u<<(LINNET-1))|(1u<<(DISK_MODE-1)) };
+    if(input.hold||input.buttons!=LINNET_BUTTON_MENU)return;
+    unsigned selection=LINNET;
+    uint32_t previous=input.buttons;
+    int32_t wheel=0;
+    if(!ln_lcd_boot_menu(OPTIONS,selection,false))ln_panic(30,7,0);
+    uint32_t activity=ln_time_us();
+    while(ln_time_us()-activity<30000000u){
+        if(!ln_n58_os_usb_poll())ln_panic(30,15,0);
+        (void)ln_input_poll(&input);
+        if(input.hold)break;
+        uint32_t pressed=input.buttons&~previous;
+        previous=input.buttons;
+        if(pressed==LINNET_BUTTON_SELECT&&input.buttons==LINNET_BUTTON_SELECT){
+            startup_disk_requested=selection==DISK_MODE;
+            if(!ln_lcd_boot_menu(OPTIONS,selection,true))ln_panic(30,7,0);
+            break;
+        }
+        wheel=input.touched?wheel+input.wheel_delta:0;
+        unsigned next=selection;
+        if((pressed&(LINNET_BUTTON_RIGHT|LINNET_BUTTON_MENU))||wheel>=12){
+            next=DISK_MODE;wheel=0;
+        }else if((pressed&(LINNET_BUTTON_LEFT|LINNET_BUTTON_PLAY))||wheel<=-12){
+            next=LINNET;wheel=0;
+        }
+        if(pressed||input.wheel_delta)activity=ln_time_us();
+        if(next!=selection){
+            selection=next;
+            if(!ln_lcd_boot_menu(OPTIONS,selection,false))ln_panic(30,7,0);
+        }
+        ln_core_watchdog_feed();
+        (void)ln_core_take_wakes();
+        ln_core_idle_until(ln_time_us()+1000u);
+    }
+    standby_buttons=input.buttons;
+}
+#endif
 bool ln_runtime_init(void){
     first_frame_ready=false;
 #if !defined(LINNET_PROFILE_RELEASE)
@@ -890,11 +1123,22 @@ bool ln_runtime_init(void){
     backlight_off=ln_display_backlight_off();
 #endif
     ln_exec_init(&executive);ln_arena_init(&scene_arena,scene_memory,sizeof scene_memory);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_startup_trace(20,0,0,0);
+#endif
     if(!ln_core_init())ln_panic(30,1,0);
     if(!ln_core_clock_set(LINNET_ACTIVE_CLOCK_HZ)){
         uint32_t cop[8];ln_display_cop_diagnostics(cop);
         ln_panic(30,2,(ln_core_clock_failure()<<16)|cop[0]);
     }
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    /* Enumerate from the first USB service after startup, including a panic
+     * before display/storage initialization. DMA reservations remain uncached
+     * across the later owned MMU transition. No startup health is supplied. */
+    ln_n58_startup_trace(22,0,0,0);
+    if(!ln_n58_os_usb_init())ln_panic(30,15,0);
+    ln_n58_startup_trace(23,0,0,0);
+#endif
     LN_BOOT_STAMP(LN_BT_OS_CLOCK);
     /* Initialize large media buffers after the verified clock setup,
      * before input, display providers or the first service step can use them. */
@@ -908,8 +1152,17 @@ bool ln_runtime_init(void){
     ln_photos_init();photo_revision=photo_navigation=photo_wheel_mode=0;photo_resume_loaded=false;
 #endif
     LN_BOOT_STAMP(LN_BT_OS_MEDIA);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_startup_trace(30,0,0,0);
+#endif
     if(!ln_input_init())ln_panic(30,3,0);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_startup_trace(31,0,0,0);
+#endif
     if(!ln_power_init())ln_panic(30,4,0);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_startup_trace(32,0,0,0);
+#endif
     if(!ln_display_init())ln_panic(30,5,ln_display_init_error());
 #if defined(LINNET_AUDIO)
     /* Correct the resident monitor before the first COP presentation. */
@@ -919,10 +1172,18 @@ bool ln_runtime_init(void){
     ln_display_column_mode(ln_display_upgrade_blit());
 #endif
 #endif
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_startup_trace(33,0,0,0);
+#endif
     ln_input_snapshot(&input);ln_power_snapshot(&power);
     if(!reset_shell())ln_panic(30,6,0);
     backlight_restore();
-#if defined(LINNET_NATIVE_UI) && defined(LINNET_STORAGE)
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    /* The installed Recovery ABI cannot be updated through the OS slots.
+     * Sample the startup key before publishing the first normal OS frame. */
+    nano_startup_menu();
+#endif
+#if defined(LINNET_NATIVE_UI) && defined(LINNET_STORAGE) && !defined(LINNET_N58_BRINGUP)
     /* Preserve the Boot panel until the saved theme has been resolved by the
      * normal asynchronous storage/settings path. No extra disk read or delay. */
     boot_theme_waiting=true;
@@ -945,13 +1206,18 @@ bool ln_runtime_init(void){
     LN_BOOT_STAMP(LN_BT_OS_FRAME);
     first_frame_ready=true;
 #endif
-#if defined(LINNET_AUDIO)
+#if defined(LINNET_AUDIO) || defined(LINNET_N58_BRINGUP)
     /* The decoder executes from SDRAM. Its instruction/data working set needs
-     * the CPU cache; scanout/audio DMA publish through uncached aliases. */
+     * the CPU cache; scanout/audio DMA publish through uncached aliases.
+     * N58's owned MMU caches resident CPU data and keeps its DMA reservations
+     * separately uncached; the other targets publish through their aliases. */
     if(!ln_core_cache_enable())ln_panic(30,11,0);
 #if defined(LINNET_AUDIO_CACHE_DIAGNOSTIC)
     ln_platform_cache_marker(0xca0bu);
 #endif
+#endif
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_startup_trace(40,0,0,0);
 #endif
     LN_BOOT_STAMP(LN_BT_OS_RUNTIME_END);
     ready=true;return true;
@@ -977,7 +1243,7 @@ void ln_runtime_step(void){
     ln_platform_click_poll(now);
 #endif
 #if defined(LINNET_NATIVE_UI)
-    if(scene_is(LN_UI_SCENE_GAME_PLAY)){
+    if(!sleeping&&scene_is(LN_UI_SCENE_GAME_PLAY)){
         static uint32_t drawn_game_hud;
         if(!shell->hold&&ln_games_tick(now)){shell->dirty|=8u;dirty=true;}
         uint32_t game_hud=ln_games_hud_revision();
@@ -994,7 +1260,14 @@ void ln_runtime_step(void){
 #endif
     /* Check fresh power before optional publications or new viewer work.
      * A locked storage callback must return to its owner to finish draining. */
-    if((int32_t)(now-ln_power_next_deadline())>=0)(void)ln_power_poll(now,&power);
+    if((int32_t)(now-ln_power_next_deadline())>=0){
+        bool power_changed=ln_power_poll(now,&power);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+        if(power_changed&&scene_is(LN_UI_SCENE_BATTERY)){ln_ui_refresh(shell);dirty=true;}
+#else
+        (void)power_changed;
+#endif
+    }
 #if defined(LINNET_BATTERY_GUARD)
     bool battery_emergency=ln_battery_shutdown_due(&battery_guard,&power,ln_time_us());
     if(battery_emergency&&!ln_storage_busy())shutdown(false);
@@ -1013,6 +1286,11 @@ void ln_runtime_step(void){
         struct ln_audio_status settings_audio;ln_audio_snapshot(&settings_audio);
         struct ln_player_status settings_player;ln_player_snapshot(&settings_player);
         settings_io=!settings_audio.playing&&(settings_player.phase==LN_PLAYER_IDLE||settings_player.phase==LN_PLAYER_PAUSE||settings_player.phase==LN_PLAYER_ERROR);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+        /* Native metadata rotation can exceed the audio runway. A paused
+         * track remains eligible to resume, so persist after full stop. */
+        settings_io=settings_io&&settings_player.phase!=LN_PLAYER_PAUSE&&!ln_music_loading();
+#endif
     }
 #endif
 #if defined(LINNET_BATTERY_GUARD)
@@ -1026,7 +1304,7 @@ void ln_runtime_step(void){
 #endif
     bool theme_presented=settings_io&&!sleeping&&theme_frame_ready();
     ln_display_settings_step_ready(settings_io&&!sleeping,theme_presented,theme_frame.revision);
-    ln_games_step(now,scene_is(LN_UI_SCENE_GAME_PLAY),shell->hold!=0,settings_io&&!sleeping);
+    ln_games_step(now,scene_is(LN_UI_SCENE_GAME_PLAY),shell->hold!=0||sleeping,settings_io&&!sleeping);
     if(ln_games_take_exit()&&scene_is(LN_UI_SCENE_GAME_PLAY)){(void)ln_ui_show(shell,"linnet.system.games");dirty=true;}
     static uint32_t game_revision;
     uint32_t next_game_revision=ln_games_hud_revision();
@@ -1070,8 +1348,23 @@ void ln_runtime_step(void){
 #endif
 #if defined(LINNET_AUDIO)
     ln_audio_service(now);
+#if defined(LINNET_HEADPHONE_CLICK_STANDBY) && defined(LINNET_IMAGE_OS)
+    {
+        struct ln_player_status player;ln_player_snapshot(&player);
+        bool retain=!sleeping&&!shell->hold&&shell->headphones&&!scene_is(LN_UI_SCENE_GAME_PLAY)&&
+            (player.phase==LN_PLAYER_PAUSE||(player.phase==LN_PLAYER_IDLE&&!ln_audio_media_initialized()));
+#if defined(LINNET_VIDEO)
+        retain=retain&&!video_scene()&&!video_requested&&!ln_video_active()&&!ln_video_pending();
+#endif
+        bool prime=retain&&ln_display_click_tone()!=1u&&ln_display_click_volume();
+#if !defined(LINNET_HEADPHONE_CLICK_SILENT_STREAM)
+        prime=prime&&ln_display_click_output()!=LN_CLICK_SPEAKER;
+#endif
+        ln_audio_click_standby(retain,prime,prime?ln_music_output_volume():0);
+    }
+#endif
 #if defined(LINNET_NATIVE_UI)
-    if(scene_is(LN_UI_SCENE_GAME_PLAY))ln_games_audio_step();else ln_games_audio_stop();
+    if(!sleeping&&scene_is(LN_UI_SCENE_GAME_PLAY))ln_games_audio_step();else ln_games_audio_stop();
 #endif
     if(ln_music_take_now_playing()&&(scene_is(LN_UI_SCENE_HOME)||scene_is(LN_UI_SCENE_MUSIC)||scene_is(LN_UI_SCENE_MUSIC_SEARCH)||scene_is(LN_UI_SCENE_MUSIC_QUEUE)||scene_is(LN_UI_SCENE_MUSIC_QUEUE_ACTIONS))){
         if(scene_is(LN_UI_SCENE_HOME)||scene_is(LN_UI_SCENE_MUSIC)||scene_is(LN_UI_SCENE_MUSIC_SEARCH))
@@ -1142,10 +1435,18 @@ void ln_runtime_step(void){
     ln_storage_video_browse(scene_is(LN_UI_SCENE_VIDEOS)&&!ln_video_library_empty(),false);
     uint32_t library_revision=ln_video_library_revision();
     if(library_revision!=video_library_revision){video_library_revision=library_revision;if(scene_is(LN_UI_SCENE_VIDEOS)){ln_ui_refresh(shell);dirty=true;}}
-    if(video_requested&&!ln_player_busy()&&!ln_photos_pending()&&!ln_storage_busy()){
+    if(!sleeping&&video_requested&&!ln_player_busy()&&!ln_photos_pending()&&!ln_storage_busy()){
         struct ln_audio_status a;ln_audio_snapshot(&a);
         if(!a.initialized&&video_resume_loaded&&(video_from_files?ln_video_open_file(&video_file,video_selected_path):ln_video_open(video_selected_path)))video_requested=false;
     }
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    /* Spend the optional turn on forward decode when its future horizon is
+     * short. The ordinary producer and end-of-turn LCD service still run. */
+    if(!sleeping&&video_scene()&&ln_video_active()&&!ln_video_paused()&&ln_display_busy()){
+        if(ln_video_producer_turn())ln_video_step();
+        else if(!ln_display_service(1024u))ln_panic(32,0,0);
+    }
+#endif
     ln_video_step();
     if(video_scene()&&!video_requested&&ln_video_completed()){
         video_save();
@@ -1172,7 +1473,14 @@ void ln_runtime_step(void){
      * expired unsampled deadline would otherwise prevent the first WFI. */
     poll_input=poll_input||(int32_t)(ln_time_us()-ln_input_deadline(now))>=0;
 #endif
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    bool was_held=input.hold;
+    bool input_changed=poll_input&&ln_input_poll(&input);
+    if(player_standby)standby_input(was_held);
+    if(input_changed&&!player_standby){
+#else
     if(poll_input&&ln_input_poll(&input)){
+#endif
 #if LINNET_RUNTIME_POWER_POLICY
         if(!ln_power_policy_fast(true))ln_panic(30,14,ln_core_clock_failure());
 #endif
@@ -1189,7 +1497,11 @@ void ln_runtime_step(void){
         if(sleeping)(void)wake();
         if(!(override_mask&1u))apply(LN_INPUT_HOLD,input.hold);
         if(!(override_mask&2u))apply(LN_INPUT_HEADPHONE,input.headphones);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+        nano_play_button();
+#else
         apply(LN_INPUT_BUTTON,(int32_t)buttons(input.buttons));
+#endif
 #if defined(LINNET_INPUT_REMOTE) && defined(LINNET_AUDIO)
         /* Headset media keys bypass menu navigation and the physical Play
          * shutdown gesture. They remain usable with the Hold switch locked. */
@@ -1234,16 +1546,20 @@ void ln_runtime_step(void){
             ln_time_us());
         if(steps)apply(LN_INPUT_WHEEL,steps);
     }
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    if(shutdown_tracking&&(int32_t)(ln_time_us()-shutdown_deadline)>=0)player_power_off();
+#else
     if(!input.hold&&input.buttons==LINNET_BUTTON_PLAY){
         if(!shutdown_tracking){shutdown_tracking=true;shutdown_deadline=ln_time_us()+LINNET_SHUTDOWN_HOLD_US;}
         else if((int32_t)(ln_time_us()-shutdown_deadline)>=0){
 #if defined(LINNET_STORAGE)
-            if(!ln_storage_busy())shutdown(true);
+            if(!ln_storage_busy())player_power_off();
 #else
-            shutdown(true);
+            player_power_off();
 #endif
         }
     }else shutdown_tracking=false;
+#endif
 #if defined(LINNET_NATIVE_UI)
     if(ln_ui_status_refresh(shell))dirty=true;
 #endif
@@ -1255,6 +1571,9 @@ void ln_runtime_step(void){
     for(uint32_t budget=0;budget<32&&ln_exec_take(&executive,ln_time_us(),&owner,&event);++budget){
         if(event.generation!=generation())continue;
         if(owner==LN_SERVICE_INPUT){
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+            if(player_standby)continue;
+#endif
             if(event.kind>=3){uint32_t bit=1u<<(event.kind-3u);override_mask|=bit;
                 if(event.value)synthetic_flags|=bit;else synthetic_flags&=~bit;}
             apply(event.kind,event.value);
@@ -1284,14 +1603,14 @@ void ln_runtime_step(void){
         sleep_timer_revision=sleep_revision;
         if(scene_is(LN_UI_SCENE_SLEEP_TIMER)){ln_ui_refresh(shell);dirty=true;}
     }
-    if(sleep_timer_due&&!ln_storage_busy())shutdown(true);
+    if(sleep_timer_due&&!ln_storage_busy())player_power_off();
 #endif
     uint32_t shutdown_now=ln_time_us(),timeout=ln_auto_shutdown_seconds(shell->headphones!=0);
     if(timeout!=auto_shutdown_timeout||auto_shutdown_headphones!=(shell->headphones!=0)){
         shutdown_idle_us=0;auto_shutdown_timeout=timeout;auto_shutdown_headphones=shell->headphones!=0;
     }else if(timeout)shutdown_idle_us+=(uint32_t)(shutdown_now-shutdown_sample_at);
     shutdown_sample_at=shutdown_now;
-    if(timeout&&shutdown_idle_us>=(uint64_t)timeout*1000000u&&!ln_storage_busy())shutdown(true);
+    if(!sleeping&&timeout&&shutdown_idle_us>=(uint64_t)timeout*1000000u&&!ln_storage_busy())player_power_off();
 #endif
     if(sleeping&&wake_at&&(int32_t)(now-wake_at)>=0)(void)wake();
     /* Identical idle policy on battery, USB and AC; background work is not input.
@@ -1319,10 +1638,26 @@ void ln_runtime_step(void){
 #endif
     if(shell->action==LINNET_UI_ACTION_SYNC&&!ln_storage_busy()){
         (void)ln_shell_take_action(shell);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+        ln_runtime_request_disk_mode();
+#else
         restart(true);
+#endif
     }
 #endif
-    if(!ln_display_service(LINNET_DISPLAY_SERVICE_PAIRS))ln_panic(32,0,0);
+    uint32_t display_pairs=LINNET_DISPLAY_SERVICE_PAIRS;
+#if defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE) && defined(LINNET_VIDEO)
+    /* Active video amortizes foreground work over several bounded LCD chunks.
+     * The panel retains one shared 1 ms progress budget for the whole turn. */
+    if(video_scene()&&ln_video_active()&&!ln_video_paused())display_pairs=1024u;
+#endif
+    if(!ln_display_service(display_pairs))ln_panic(32,0,0);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    if(standby_backlight_pending)backlight_restore();
+#endif
+#if defined(LINNET_SOC_S5L8720)
+    bool native_render_ready=ln_n58_storage_frame_gap(ln_time_us());
+#endif
 #if defined(LINNET_NATIVE_UI)
     theme_frame_observe();
     if(!first_frame_ready&&theme_frame_ready()){
@@ -1339,6 +1674,12 @@ void ln_runtime_step(void){
 #endif
 #else
     bool render_ready=!sleeping&&!ln_display_busy();
+#endif
+#if defined(LINNET_SOC_S5L8720)
+    render_ready=render_ready&&native_render_ready;
+#endif
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    render_ready=render_ready&&ln_n58_display_ready(false);
 #endif
 #if defined(LINNET_AUDIO) && LINNET_TARGET_NUMBER == 25u
     uint32_t search_frame_due;
@@ -1395,7 +1736,13 @@ void ln_runtime_step(void){
             }
 #endif
             if(!render_pixels)render_pixels=ln_display_framebuffer();
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+            uint32_t paint_started=ln_time_us();
+#endif
             ln_shell_render(shell,render_pixels);dirty=false;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+            ln_n58_display_paint_time(ln_time_us()-paint_started);
+#endif
 #if defined(LINNET_AUDIO)
             if(scene_is(LN_UI_SCENE_MUSIC_QUEUE)){
                 music_queue_drawn_revision=ln_music_queue_view_revision();
@@ -1456,7 +1803,7 @@ void ln_runtime_step(void){
 #endif
 }
 void ln_runtime_idle(void){
-#if !defined(LINNET_PROFILE_RELEASE)
+#if !defined(LINNET_PROFILE_RELEASE) && !defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE)
     if(ln_usb_rx_pending())return;
 #endif
     uint32_t now=ln_time_us();
@@ -1465,11 +1812,16 @@ void ln_runtime_idle(void){
 #if LINNET_DISPLAY_PIPELINE
     display_wait=ln_display_wait_deadline(&display_due);
 #endif
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    if(standby_backlight_pending&&!ln_n58_display_ready(false)){
+        display_wait=true;display_due=now+1000u;
+    }
+#endif
     bool search_wait=false;uint32_t search_due=now;
 #if defined(LINNET_AUDIO) && LINNET_TARGET_NUMBER == 25u
     search_wait=dirty&&search_frame_deferred(now,&search_due);
 #endif
-    if(dirty&&!display_wait&&!search_wait)return;
+    if(dirty&&!sleeping&&!display_wait&&!search_wait)return;
     struct ln_display_metrics display;ln_display_get_metrics(&display);
     /* CPU fallback must service its bounded worker; a live COP owns the LCD. */
     if(ln_display_busy()&&!display.cop_active&&!display_wait)return;
@@ -1580,13 +1932,17 @@ int ln_runtime_control(uint32_t command,uint32_t argument){
         if(ln_photos_active()||ln_photos_pending())return 0;
 #endif
 #if defined(LINNET_AUDIO)
-        {struct ln_audio_status audio;ln_audio_snapshot(&audio);if(audio.initialized||ln_player_busy())return 0;}
+        if(ln_audio_media_initialized()||ln_player_busy())return 0;
 #endif
         if(argument<50u||argument>1000u||sleeping||ln_display_busy())return 0;
         #if defined(LINNET_STORAGE)
         if(!ln_storage_quiesce())return 0;
         #endif
-        if(!ln_power_sleep()){
+        bool audio_stopped=true;
+#if defined(LINNET_AUDIO)
+        audio_stopped=ln_audio_stop();
+#endif
+        if(!audio_stopped||!ln_power_sleep()){
 #if defined(LINNET_STORAGE)
             (void)ln_storage_resume();
 #endif

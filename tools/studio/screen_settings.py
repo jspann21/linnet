@@ -113,6 +113,7 @@ def reconcile(base, desired, current):
 
 def save(identity, state, expected=None):
     from tools.content.publish import _exclusive
+    from tools.content.native_copy import reserve_write_pages
     from . import device_preferences
     encode(state)
     identity = media.refresh(identity)
@@ -123,6 +124,9 @@ def save(identity, state, expected=None):
         saved = snapshot['value']['menus']
         current = decode(saved, identity) if saved is not None else read(identity)
         merged = reconcile(expected, state, current)
+        if merged == current:
+            return merged
+        reserve_write_pages(identity)
         data = encode(merged)
         # Preserve current theme, scores and brightness; publish the authoritative
         # menus through the same A/B store the firmware uses.

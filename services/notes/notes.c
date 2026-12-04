@@ -16,6 +16,7 @@ static const char *status="Prepare Notes on your computer";
 static bool scene(const struct ln_ui_state*s){return s&&s->scene<ln_ui_scene_count&&s->scene==LN_UI_SCENE_NOTES;}
 static bool text_valid(const uint8_t*p,uint32_t n){bool zero=false;for(uint32_t i=0;i<n;++i){if(!p[i])zero=true;else if(p[i]<32u||p[i]>126u)return false;}return zero;}
 static void fail(void){phase=0;count=lines=cache_count=0;reading=false;status="Notes unavailable - prepare again";++revision;}
+static void absent(void){phase=0;count=lines=cache_count=0;reading=false;status="Prepare Notes on your computer";++revision;}
 void ln_notes_close(void){active=false;if(pending)ln_storage_media_cancel(generation);else phase=0;}
 bool ln_notes_pending(void){return pending||phase!=0;}
 uint32_t ln_notes_count(void){return reading?lines:count?count:1u;}
@@ -33,6 +34,7 @@ void ln_notes_step(struct ln_ui_state*s){
         if(!result)return;pending=false;
         if(!active){phase=0;return;}
         if(discard){discard=false;phase=0;}
+        else if(result==LN_FAT32_NOT_FOUND&&phase==1){absent();}
         else if(result<0){fail();}
         else if(phase==1){phase=2;}
         else if(phase==2){

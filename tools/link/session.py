@@ -17,9 +17,10 @@ class AmbiguousUpdateFinish(AmbiguousCommand):
 
 
 class DeviceError(RuntimeError):
-    def __init__(self, message, *, acknowledged_command=None):
+    def __init__(self, message, *, acknowledged_command=None, error_payload=None):
         super().__init__(message)
         self.acknowledged_command = acknowledged_command
+        self.error_payload = error_payload
 
 
 class Session:
@@ -96,7 +97,7 @@ class Session:
             raise ProtocolError("unexpected command or acknowledgement sequence")
         if reply.flags & ERROR:
             raise DeviceError(f"device rejected {Command(sent.command).name}: {reply.payload.hex()}",
-                              acknowledged_command=sent.command)
+                              acknowledged_command=sent.command, error_payload=reply.payload)
         return reply.payload
 
     def _batch(self, requests: list[tuple[Command, bytes]], timeout=None) -> list[bytes]:
@@ -263,6 +264,11 @@ class Session:
         from .identity import decode
         from .transport import SerialTransport
 
+        from .nano4_link import NativeTransport
+        if isinstance(self.transport,NativeTransport):
+            self.transport.verify_image_source(image,image_path,decode(self.hello()))
+            return
+
         if image_path is None or not isinstance(self.transport, SerialTransport):
             raise ValueError('Link image transfer requires a device-bound image path')
         port = self.transport.serial.port
@@ -272,17 +278,19 @@ class Session:
         verify_device_report(image_path, inspect(image), endpoints[0]['serial_number'],
                              decode(self.hello())['target_id'])
 
-    def upload(self, image: bytes, *, image_path=None) -> dict:
+    def upload(self, image: bytes, *, image_path=None, progress=None) -> dict:
         self._verify_image_source(image, image_path)
-        return self._upload_unchecked(image)
+        return self._upload_unchecked(image, progress=progress)
 
-    def _upload_unchecked(self, image: bytes) -> dict:
+    def _upload_unchecked(self, image: bytes, *, progress=None) -> dict:
         if not image or len(image) > 16 * 1024 * 1024:
             raise ValueError("image must contain 1..16 MiB")
         crc = zlib.crc32(image)
         self.image_size = len(image)
         digest = hashlib.sha256(image).digest()
         self._offset_ack(self.request(Command.UPLOAD_BEGIN, struct.pack("<II", len(image), crc) + digest), 0)
+        native = getattr(self.transport, 'native_storage', False) or getattr(self.transport, 'native_recovery', False)
+        timeout = max(self.timeout, 10) if native else None
         offset = 0
         while offset < len(image):
             requests, offsets = [], []
@@ -293,8 +301,10 @@ class Session:
                 requests.append((Command.UPLOAD_CHUNK, struct.pack("<I", offset) + chunk))
                 offset += len(chunk)
                 offsets.append(offset)
-            for ack, expected in zip(self._batch(requests), offsets):
+            for ack, expected in zip(self._batch(requests, timeout=timeout), offsets):
                 self._offset_ack(ack, expected)
+            if progress is not None:
+                progress(offset, len(image))
         self._offset_ack(self.request(Command.UPLOAD_END, timeout=self._validation_timeout()), len(image))
         return dict(size=len(image), crc32=f"{crc:08x}", sha256=digest.hex())
 
@@ -403,10 +413,14 @@ class Session:
             not 1<=width<=1024 or not 1<=height<=1024 or width*height>131072 or size != width*height*2):
             raise ProtocolError('invalid screenshot identity or dimensions')
         pixels = bytearray()
-        for first in range(0,size,4*1008):
-            chunks = [(offset, min(1008,size-offset)) for offset in range(first,min(size,first+4*1008),1008)]
+        # Native Link drains 62 bytes per USB control read. During playback or
+        # file browsing, give each screenshot chunk its own response deadline.
+        native = getattr(self.transport, 'native_storage', False)
+        stride = 1008 if native else 4*1008
+        for first in range(0,size,stride):
+            chunks = [(offset, min(1008,size-offset)) for offset in range(first,min(size,first+stride),1008)]
             replies = self._batch([(Command.SCREEN_READ,struct.pack('<IIII',capture,generation,offset,length))
-                                   for offset,length in chunks])
+                                   for offset,length in chunks], timeout=max(self.timeout,5) if native else None)
             for (offset,length),reply in zip(chunks,replies):
                 if len(reply)!=12+length or reply[:12]!=struct.pack('<III',capture,generation,offset):
                     raise ProtocolError('screenshot chunk identity or offset mismatch')

@@ -12,11 +12,13 @@
 #if defined(LINNET_STORAGE) && !defined(LN_GAME_PACKAGE_ID)
 #include "services/display/settings.h"
 #endif
+#define GAME_DRAW_WIDTH LINNET_UI_WIDTH
+#define GAME_DRAW_HEIGHT LINNET_UI_HEIGHT
 #if LINNET_GAME_PRESENTATION_PHOTO220
 #include "services/games/presentations/photo220/solitaire_courts.h"
 #elif LINNET_GAME_PRESENTATION_COLOR320
 #include "services/games/presentations/color320/solitaire_courts.h"
-#else
+#elif !LINNET_GAME_PRESENTATION_COMPACT176
 #error Games require a supported presentation profile
 #endif
 
@@ -498,16 +500,24 @@ static __attribute__((noinline)) void box(const struct ln_ui_canvas_context *c,i
     int32_t left=x>c->clip_x?x:c->clip_x,top=y>c->clip_y?y:c->clip_y;
     int32_t right=x+w<c->clip_x+c->clip_w?x+w:c->clip_x+c->clip_w;
     int32_t bottom=y+h<c->clip_y+c->clip_h?y+h:c->clip_y+c->clip_h;
-    if(left<0)left=0;if(top<0)top=0;if(right>(int32_t)LINNET_UI_WIDTH)right=LINNET_UI_WIDTH;if(bottom>(int32_t)LINNET_UI_HEIGHT)bottom=LINNET_UI_HEIGHT;
-    for(int32_t yy=top;yy<bottom;++yy)for(int32_t xx=left;xx<right;++xx)c->pixels[yy*LINNET_UI_WIDTH+xx]=ink;
+    if(left<0)left=0;if(top<0)top=0;if(right>(int32_t)GAME_DRAW_WIDTH)right=GAME_DRAW_WIDTH;if(bottom>(int32_t)GAME_DRAW_HEIGHT)bottom=GAME_DRAW_HEIGHT;
+    for(int32_t yy=top;yy<bottom;++yy)for(int32_t xx=left;xx<right;++xx)c->pixels[yy*GAME_DRAW_WIDTH+xx]=ink;
 }
 #include "services/games/drawing.h"
+#if !LINNET_GAME_PRESENTATION_COMPACT176
 #include "services/games/presentations/games_scrub.h"
+#endif
 #if LINNET_GAME_PRESENTATION_COLOR320
 #include "services/games/presentations/collection_ui.h"
 #endif
 #if LINNET_GAME_PRESENTATION_PHOTO220
 #include "services/games/presentations/photo220/games_graphics.h"
+void ln_games_draw(const struct ln_ui_canvas_context *canvas)
+{
+    draw_photo_games(canvas);
+}
+#elif LINNET_GAME_PRESENTATION_COMPACT176
+#include "services/games/presentations/compact176/games.h"
 #elif LINNET_GAME_PRESENTATION_COLOR320
 #include "services/games/presentations/color320/games_arcade.h"
 static void sol_glyph(const struct ln_ui_canvas_context *c,int32_t x,int32_t y,char ch,uint16_t ink){

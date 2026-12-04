@@ -20,7 +20,7 @@ from .host_state import (
     file_stamp as _receipt_stamp,
     load_json_object as _optional_state,
 )
-from .inventory import KINDS, extensions, file_records as _file_records, source_folders
+from .inventory import APPLE_PHOTO_DIRECTORIES, allows_apple_media, KINDS, extensions, file_records as _file_records, source_folders
 from .media_audio import (
     _convert_audio,
     _import_metadata_seed,
@@ -65,20 +65,23 @@ def _music_import_name(name, preserved_suffix=None):
     return result
 
 
-def _normalize_music_paths(root, checkpoint, renamed):
+def _normalize_music_paths(root, checkpoint, renamed, *, target_id=None, read_checkpoint=None):
     from .music import _device_media_path, UnsupportedMediaPath
+    from .publish import _recheck_parents
+    read_checkpoint = read_checkpoint or checkpoint
     resolved_root = Path(root).resolve(strict=True)
     alias_cache = {}
     changed = False
-    directories = source_folders(root, "Music")
+    directories = source_folders(root, "Music", target_id=target_id)
     while directories:
         folder = directories.pop()
+        parents = {}
         _plain(folder, root)
         with os.scandir(folder) as iterator:
             entries = sorted(((folder / entry.name, entry) for entry in iterator),
                              key=lambda item: item[0])
         for path, entry in entries:
-            checkpoint()
+            read_checkpoint()
             # The parent was checked above. DirEntry keeps the leaf's file
             # attributes from enumeration, including Windows junctions.
             info = entry.stat(follow_symlinks=False)
@@ -89,7 +92,7 @@ def _normalize_music_paths(root, checkpoint, renamed):
             if not directory and path.suffix.lower() not in extensions("Music"):
                 continue
             try:
-                _device_media_path(path, resolved_root, alias_cache)
+                _device_media_path(path, resolved_root, alias_cache, parents=parents)
             except UnsupportedMediaPath:
                 name = _music_import_name(path.name)
                 if name == path.name:
@@ -105,8 +108,12 @@ def _normalize_music_paths(root, checkpoint, renamed):
                     candidate = stem + ending
                     destination = path.with_name(candidate)
                     number += 1
-                _plain(destination, root)
+                # A rename ends the read-only batch and changes the directory stamp.
+                _recheck_parents(parents, resolved_root)
+                parents.clear()
                 checkpoint()
+                _plain(path, root)
+                _plain(destination, root)
                 path.rename(destination)
                 changed = True
                 renamed(path, destination)
@@ -114,6 +121,8 @@ def _normalize_music_paths(root, checkpoint, renamed):
                 _device_media_path(path, resolved_root, alias_cache)
             if directory:
                 directories.append(path)
+        _recheck_parents(parents, resolved_root)
+    checkpoint()
     return changed
 
 
@@ -203,6 +212,7 @@ def additions(root, pending, *, snapshots=None, verify_existing=True, unverified
     root = Path(root).resolve(strict=True)
     planned = {}
     known = {}
+    music_folders = source_folders(root, "Music", target_id=target)
 
     def check():
         if cancelled():
@@ -221,8 +231,7 @@ def additions(root, pending, *, snapshots=None, verify_existing=True, unverified
         _plain(source, Path(source.anchor))
         source = source.resolve(strict=True)
         on_device = source.is_relative_to(root)
-        music_source = next((folder for folder in (root / 'Music', root / 'iPod_Control' / 'Music')
-                             if source.is_relative_to(folder)), None)
+        music_source = next((folder for folder in music_folders if source.is_relative_to(folder)), None)
         if on_device and not (kind == 'Music' and convert_audio and source.is_file() and
                               music_source is not None and not source.name.casefold().endswith('.linnet.wav')):
             raise ValueError(f"{source.name} is already on this iPod. Use its existing {kind} folder.")
@@ -237,6 +246,9 @@ def additions(root, pending, *, snapshots=None, verify_existing=True, unverified
                 raise ValueError(f"{path.name} exceeds the iPod's FAT32 file size limit (4 GiB minus 1 byte).")
             relative = (path.relative_to(music_source) if on_device else
                         Path(source.name) / path.relative_to(source) if is_folder else Path(source.name))
+            if (kind == 'Photos' and not allows_apple_media(target) and
+                    relative.parts[0].casefold() in APPLE_PHOTO_DIRECTORIES):
+                raise ValueError('Choose another name for this photo folder. Apple uses that name on the Nano.')
             if kind == "Music":
                 relative = Path(*(_music_import_name(part) for part in relative.parts))
             converted_bytes = None
@@ -375,12 +387,16 @@ def additions(root, pending, *, snapshots=None, verify_existing=True, unverified
 
 def _copy_additions(plan, root, report, owned_temporaries, checkpoint, record, progress,
                     *, cache, cancelled, ffmpeg=None, ffprobe=None,
-                    cache_scope=None,
+                    cache_scope=None, native_identity=None,
                     stage_progress=lambda current, total, phase: None,
                     completed_batch=lambda items: None):
     # Queue a bounded set of writes before flushing and reading them back. On
     # FAT devices, alternating write/flush/read/rename for every small file is
     # expensive. Keep every handle until its flush, and publish only verified files.
+    from .native_copy import uses_nand_journal
+    native = uses_nand_journal(native_identity)
+    if native:
+        from .native_copy import copy_addition, reserve_write_pages
     start = 0
     remaining_original = sum(item.get('converted_bytes', item['bytes']) for item in plan)
     seek_state_path = cache_data_directory(cache) / 'seek-checked.json'
@@ -390,7 +406,7 @@ def _copy_additions(plan, root, report, owned_temporaries, checkpoint, record, p
     device_keys = {str(Path(item['source'])).casefold() for item in plan if 'converted_bytes' in item and
                    Path(item['source']).is_relative_to(root)}
     retail_rows, retail_artwork = {}, None
-    if device_keys:
+    if device_keys and allows_apple_media((native_identity or {}).get('target_id')):
         from .retail_media import available_tracks
         tracks = available_tracks(root)
         retail_rows = {key: tracks[key] for key in device_keys if key in tracks}
@@ -398,7 +414,7 @@ def _copy_additions(plan, root, report, owned_temporaries, checkpoint, record, p
         batch = []
         batch_bytes = 0
         seek_state_changed = False
-        for item in plan[start:start + 16]:
+        for item in plan[start:start + (1 if native else 16)]:
             if batch and batch_bytes + item.get('converted_bytes', item['bytes']) > 64 * 1024 * 1024:
                 break
             destination = Path(item['destination'])
@@ -412,6 +428,7 @@ def _copy_additions(plan, root, report, owned_temporaries, checkpoint, record, p
                                            temporary=str(temporary)) for item, temporary in batch]
         record()
         copied = []
+        verified_stamps = {}
         music_seeds = []
         with ExitStack() as handles:
             aac_positions = [offset for offset, (item, _) in enumerate(batch)
@@ -462,7 +479,10 @@ def _copy_additions(plan, root, report, owned_temporaries, checkpoint, record, p
                     progress(f"Adding {start + offset + 1}/{len(plan)}: {source.name}")
                     _plain(source, Path(source.anchor))
                     _plain(destination, root)
-                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    if not destination.parent.is_dir():
+                        if native:
+                            reserve_write_pages(native_identity)
+                        destination.parent.mkdir(parents=True, exist_ok=True)
                     _plain(destination.parent, root)
                     info = source.stat()
                     if (info.st_size, info.st_mtime_ns) != (item['bytes'], item['mtime_ns']):
@@ -535,23 +555,32 @@ def _copy_additions(plan, root, report, owned_temporaries, checkpoint, record, p
                     target_bytes = copy_source.stat().st_size + len(suffix or b'')
                     if shutil.disk_usage(root).free < remaining_original - item.get('converted_bytes', item['bytes']) + target_bytes + 1024 * 1024:
                         raise ValueError('Not enough space for prepared additions')
-                    digest = hashlib.sha256()
-                    writer = handles.enter_context(temporary.open('xb'))
-                    owned_temporaries.append((temporary, root))
-                    with copy_source.open('rb') as reader:
-                        while chunk := reader.read(1024 * 1024):
-                            checkpoint()
-                            writer.write(chunk)
-                            digest.update(chunk)
-                    if suffix:
-                        writer.write(suffix)
-                        digest.update(suffix)
-                    writer.flush()
+                    if native:
+                        writer = None
+                        digest_hex, prepared_bytes = copy_addition(
+                            copy_source, temporary, suffix, root, native_identity, cache,
+                            checkpoint, record, report['copies_in_progress'][offset], report,
+                            owned_temporaries, progress=progress, publication_stamps=verified_stamps)
+                    else:
+                        digest = hashlib.sha256()
+                        writer = handles.enter_context(temporary.open('xb'))
+                        owned_temporaries.append((temporary, root))
+                        with copy_source.open('rb') as reader:
+                            while chunk := reader.read(1024 * 1024):
+                                checkpoint()
+                                writer.write(chunk)
+                                digest.update(chunk)
+                        if suffix:
+                            writer.write(suffix)
+                            digest.update(suffix)
+                        writer.flush()
+                        digest_hex = digest.hexdigest()
+                        prepared_bytes = copy_source.stat().st_size + len(suffix or b'')
                     after = source.stat()
                     if _receipt_stamp(after) != _receipt_stamp(info):
                         raise ValueError(f"Source changed during copy: {source}")
-                    copied.append((item, temporary, writer, digest.hexdigest(),
-                                   copy_source.stat().st_size + len(suffix or b''), unsupported_aac,
+                    copied.append((item, temporary, writer, digest_hex,
+                                   prepared_bytes, unsupported_aac,
                                    metadata_seed, flac_seek_checked))
                     remaining_original -= item.get('converted_bytes', item['bytes'])
             except BaseException:
@@ -562,8 +591,8 @@ def _copy_additions(plan, root, report, owned_temporaries, checkpoint, record, p
             progress(f"Saving additions {start + 1}–{start + len(batch)}/{len(plan)}…")
             for _, _, writer, _, _, _, _, _ in copied:
                 checkpoint()
-                os.fsync(writer.fileno())
-        verified_stamps = {}
+                if writer is not None:
+                    os.fsync(writer.fileno())
         for offset, (item, temporary, _, digest, prepared_bytes, _, _, flac_seek_checked) in enumerate(copied):
             checkpoint()
             stage_progress(start + (len(batch) + offset) / 2, len(plan), 'Checking copied files')
@@ -571,12 +600,13 @@ def _copy_additions(plan, root, report, owned_temporaries, checkpoint, record, p
             progress(f"Verifying addition {start + offset + 1}/{len(plan)}: {destination.name}")
             _plain(temporary, root)
             before_readback = _receipt_stamp(temporary.stat())
-            if _hash(temporary, prepared_bytes, progress=lambda _current, _total: checkpoint()) != digest:
-                raise OSError(f"Copy verification failed: {destination}")
-            after_readback = _receipt_stamp(temporary.stat())
-            if before_readback != after_readback:
-                raise OSError(f"Copied file changed during readback: {destination}")
-            verified_stamps[temporary] = after_readback
+            if verified_stamps.get(temporary) != before_readback:
+                if _hash(temporary, prepared_bytes, progress=lambda _current, _total: checkpoint()) != digest:
+                    raise OSError(f"Copy verification failed: {destination}")
+                after_readback = _receipt_stamp(temporary.stat())
+                if before_readback != after_readback:
+                    raise OSError(f"Copied file changed during readback: {destination}")
+                verified_stamps[temporary] = after_readback
             if prepared_bytes != item['bytes'] and not flac_seek_checked and 'converted_bytes' not in item:
                 if destination.suffix.lower() == '.mp3':
                     from .mp3_index import original_size
@@ -588,6 +618,8 @@ def _copy_additions(plan, root, report, owned_temporaries, checkpoint, record, p
                     raise ValueError(f"Prepared audio seek data is invalid: {destination}")
         for item, temporary, _, digest, prepared_bytes, unsupported_aac, metadata_seed, flac_seek_checked in copied:
             checkpoint()
+            if native:
+                reserve_write_pages(native_identity)
             destination = Path(item['destination'])
             _plain(destination, root)
             # Windows rename refuses an existing destination, preserving both files.
@@ -596,7 +628,8 @@ def _copy_additions(plan, root, report, owned_temporaries, checkpoint, record, p
             if _receipt_stamp(temporary.stat()) != verified_stamps[temporary]:
                 raise OSError(f"Copied file changed before rename: {destination}")
             temporary.rename(destination)
-            owned_temporaries.remove((temporary, root))
+            if not native:
+                owned_temporaries.remove((temporary, root))
             info = destination.stat()
             if _receipt_stamp(info) != verified_stamps[temporary]:
                 before_recheck = _receipt_stamp(info)

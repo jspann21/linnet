@@ -219,7 +219,7 @@ def save(state):
         _plain(directory, root)
         guard()
         directory.mkdir(exist_ok=True)
-        provision_collections(directory, guard)
+        provision_collections(directory, guard, identity=identity)
         target = directory / f'LISTS{1 - active if active is not None else 1}.BIN'
         guard()
         with target.open('r+b') as writer:

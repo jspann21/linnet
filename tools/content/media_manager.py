@@ -35,6 +35,8 @@ from .host_state import (
     save_json as _save,
 )
 from .inventory import (
+    allows_apple_media,
+    APPLE_PHOTO_DIRECTORIES,
     KINDS,
     VIDEO_EXTENSIONS as VIDEO_EXTENSIONS,
     extensions,
@@ -103,6 +105,7 @@ from .media_volume import (
     eject_device as eject_device,
     list_skipped_files as list_skipped_files,
     refresh,
+    reconnect_music_volume,
     restore_skipped_files as restore_skipped_files,
     skip_files,
 )
@@ -187,7 +190,7 @@ def _pending_outcomes(pending, selected, plan, videos, steps, errors, planned):
         else:
             finished = kind in selected and planned and (kind, source) not in unfinished
         matching_error = _source_error(kind, name, errors)
-        outcomes.append(dict(kind=kind, source=name,
+        outcomes.append(dict(kind=kind, source=os.fspath(name),
                              status='completed' if finished else 'unfinished',
                              reason='' if finished else (matching_error or {}).get('message', 'Source did not finish.')))
     return outcomes
@@ -306,11 +309,17 @@ def _prepare_music(root, cache, identity, skipped, *, ffprobe, verification, for
     music_progress = _throttled_progress(checkpoint, progress,
         lambda event: f'{"Using saved metadata" if event.get("cached") else "Reading metadata"} '
                       f'{event["current"]+1}/{event["total"]}: {Path(event["file"]).name}')
-    preparation = compile_music(root, stage, ffprobe=ffprobe or shutil.which("ffprobe"), device_root=root,
-                  verification=verification, cache_path=cache / "music-metadata.sqlite3",
-                  cache_scope=identity.get('media_cache_volume_scope'),
-                  bypass_cache=force, progress=music_progress, include_roots=source_folders(root, "Music"),
-                  excluded=skipped, target=identity["target_id"], cancelled=cancelled)
+    for attempt in range(3):
+        try:
+            preparation = compile_music(root, stage, ffprobe=ffprobe or shutil.which("ffprobe"), device_root=root,
+                          verification=verification, cache_path=cache / "music-metadata.sqlite3",
+                          cache_scope=identity.get('media_cache_volume_scope'),
+                          bypass_cache=force, progress=music_progress, include_roots=source_folders(root, "Music", target_id=identity["target_id"]),
+                          excluded=skipped, target=identity["target_id"], cancelled=cancelled)
+            break
+        except (OSError, ValueError, RuntimeError):
+            if attempt == 2 or not reconnect_music_volume(identity, cancelled=cancelled, progress=progress):
+                raise
     report["steps"].append(dict(kind="Music", metadata=preparation.get("cache"), integrity=verification))
     checkpoint()
     progress("Publishing the music index and artwork…")
@@ -333,8 +342,10 @@ def _prepare_photos(root, cache, identity, media_profile, skipped, retail_photos
     from .music import _device_media_path
     from PIL import Image
 
+    excluded_directories = (() if allows_apple_media(identity['target_id']) else APPLE_PHOTO_DIRECTORIES)
     fallbacks = {}
-    for path, info in _file_records(root / 'Photos', allowed={'.jpg'}):
+    for path, info in _file_records(root / 'Photos', allowed={'.jpg'},
+                                    excluded_directories=excluded_directories):
         checkpoint()
         if info.st_size > 262144 or path.relative_to(root).as_posix().casefold() in skipped:
             continue
@@ -364,7 +375,7 @@ def _prepare_photos(root, cache, identity, media_profile, skipped, retail_photos
                    viewport_width=media_profile["photo_width"],
                    viewport_height=media_profile["photo_height"],
                    cache_dir=cache / "photo-cache", progress=photo_progress, checkpoint=checkpoint,
-                   fallback_paths=fallbacks,
+                   fallback_paths=fallbacks, excluded_directories=excluded_directories,
                    excluded={Path(value).relative_to("Photos").as_posix() for value in skipped},
                    additional_sources={Path(item['relative']).relative_to('Photos').as_posix():
                                        (item['preview'], item['title']) for item in retail_photos})
@@ -447,6 +458,8 @@ def _run(identity, selected, pending=(), *, progress=lambda message: None, cance
     aac_recovery = report['aac_preparations'] = []
     flac_recovery = report['flac_preparations'] = []
     aac_committed = aac_publication_started = False
+    target_id = identity['target_id']
+    apple_media = allows_apple_media(target_id)
     apple_database = root / 'iPod_Control/iTunes/iTunesDB'
     apple_stamp, next_apple_check = None, 0.0
 
@@ -460,6 +473,21 @@ def _run(identity, selected, pending=(), *, progress=lambda message: None, cance
             _check_database_stamp(apple_database, apple_stamp)
             next_apple_check = time.monotonic() + 0.25
 
+    # Walking an inventory checks Stop at every entry. Sample the Windows
+    # volume identity during the walk and verify it before using the result.
+    next_read_guard = 0.0
+    def read_checkpoint():
+        nonlocal next_read_guard
+        if cancelled() or time.monotonic() >= next_read_guard:
+            checkpoint()
+            next_read_guard = time.monotonic() + 0.05
+
+    def scan_folders(kinds, **options):
+        checkpoint()
+        result = scan(root, kinds, target_id=target_id, checkpoint=read_checkpoint, **options)
+        checkpoint()
+        return result
+
     def record():
         _save(receipt, report)
 
@@ -468,10 +496,14 @@ def _run(identity, selected, pending=(), *, progress=lambda message: None, cance
 
     record()
     try:
-        _plain(apple_database, root)
-        if apple_database.is_file():
-            info = apple_database.stat()
-            apple_stamp = (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
+        if apple_media:
+            _plain(apple_database, root)
+            if apple_database.is_file():
+                info = apple_database.stat()
+                apple_stamp = (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
+                if 'Music' in selected:
+                    from .retail_media import check_tracks_access
+                    check_tracks_access(root)
         if video_selection is not None:
             video_selection = [value for value in video_selection
                                if Path(value).resolve().relative_to(root).as_posix().casefold()
@@ -500,8 +532,8 @@ def _run(identity, selected, pending=(), *, progress=lambda message: None, cance
             raise ValueError('Audio conversion needs FFmpeg on the computer.')
         planned = True
         source_kinds = tuple(kind for kind in selected if kind != "Videos")
-        current_inventory = (scan(root, source_kinds, skipped=projected_skipped,
-                                  checkpoint=checkpoint) if source_kinds else {})
+        current_inventory = (scan_folders(source_kinds, skipped=projected_skipped,
+                                          fingerprint_kinds=()) if source_kinds else {})
         reconciliation = reconciliation_actions(identity, selected, plan,
             replacements=replacements, current_inventory=current_inventory,
             skipped=projected_skipped, checkpoint=checkpoint)
@@ -615,6 +647,7 @@ def _run(identity, selected, pending=(), *, progress=lambda message: None, cance
         _copy_additions(plan, root, report, owned_temporaries, checkpoint, record, progress,
                         cache=cache, cancelled=cancelled, ffmpeg=ffmpeg, ffprobe=ffprobe,
                         cache_scope=identity.get('media_cache_volume_scope'),
+                        native_identity=identity,
                         completed_batch=include_copied,
                         stage_progress=lambda current, total, name:
                             emit_stage(name, 0, current / total if total else 1))
@@ -631,19 +664,18 @@ def _run(identity, selected, pending=(), *, progress=lambda message: None, cance
                 progress(f"Renamed for music playback: {old.name} → {new.name}")
                 report["steps"].append(dict(renamed=str(old), destination=str(new)))
                 record()
-            if online_artwork:
+            if online_artwork and apple_media:
                 from .album_art import fetch
                 report['steps'].append(dict(kind='Music', artwork_lookup=fetch(root, progress=progress,
                     checkpoint=checkpoint, retry_missing=force)))
         emit_stage('Scanning folders', 1)
         progress("Scanning the iPod folders…")
-        retail_photos = None
-        if "Photos" in selected:
+        retail_photos = []
+        if apple_media and "Photos" in selected:
             from .retail_media import images
             retail_photos = images(root)
-        inventory = scan(root, selected, skipped=skipped, retail_photos=retail_photos,
-                         fingerprint_kinds=(kind for kind in selected if kind != "Videos"),
-                         checkpoint=checkpoint)
+        inventory = (scan_folders(source_kinds, skipped=skipped, retail_photos=retail_photos)
+                     if source_kinds else {})
         if "Videos" in selected:
             inventory["Videos"] = _video_inventory(videos)
         for kind in KINDS:
@@ -698,17 +730,18 @@ def _run(identity, selected, pending=(), *, progress=lambda message: None, cance
             if kind == 'Music':
                 # Unchanged source fingerprints and verified outputs already
                 # prove these paths were accepted by the previous compiler.
-                renamed = _normalize_music_paths(root, checkpoint, renamed_music)
+                renamed = _normalize_music_paths(root, checkpoint, renamed_music, target_id=target_id,
+                                                 read_checkpoint=read_checkpoint)
                 prepared, probe_deferred = _prepare_audio(root, cache, skipped['Music'], probe,
                                                           checkpoint, progress, report, aac_recovery, flac_recovery, record,
                                                           stage_progress=lambda fraction: emit_stage('Preparing audio seeks', unit, fraction),
                                                           force=force, cancelled=cancelled,
                                                           audio_journal=journal_audio,
-                                                          cache_scope=identity.get('media_cache_volume_scope'))
+                                                          cache_scope=identity.get('media_cache_volume_scope'),
+                                                          target_id=target_id)
                 if prepared or renamed:
                     # Renames and seek atoms change the source fingerprint.
-                    item = scan(root, ('Music',), skipped=skipped, fingerprint_kinds=('Music',),
-                                checkpoint=checkpoint)['Music']
+                    item = scan_folders(('Music',), skipped=skipped)['Music']
                     inventory[kind] = item
                     signature = f"{option}:{item['fingerprint']}"
             progress(f"Preparing {kind.lower()} ({item['count']:,} files)…")
@@ -752,7 +785,7 @@ def _run(identity, selected, pending=(), *, progress=lambda message: None, cance
                 checkpoint()
                 # Do not mark a changed source tree up to date.
                 current = (_video_inventory(videos) if kind == "Videos" else
-                           scan(root, (kind,), skipped=skipped, checkpoint=checkpoint)[kind])
+                           scan_folders((kind,), skipped=skipped)[kind])
                 if current["fingerprint"] != item["fingerprint"]:
                     raise ValueError(f"{kind} changed during processing. Scan again before updating.")
                 if kind == 'Photos':
@@ -806,19 +839,12 @@ def _run(identity, selected, pending=(), *, progress=lambda message: None, cance
         _plain(files_dir, root)
         files_dir.mkdir(parents=True, exist_ok=True)
         files_package = data_cache / 'files.fil'
-        next_files_guard = 0.0
-        def files_checkpoint():
-            nonlocal next_files_guard
-            now = time.monotonic()
-            if cancelled() or now >= next_files_guard:
-                checkpoint()
-                next_files_guard = time.monotonic() + 0.05
         files_report = compile_files(root, files_package, data_cache / 'file-previews',
             target=identity['target_id'],
             width=media_profile['photo_width'] if 'Photos' in supported_kinds(identity) else 0,
             height=media_profile['photo_height'] if 'Photos' in supported_kinds(identity) else 0,
             text_columns=20 if media_profile['photo_width'] < 220 else 24,
-            checkpoint=files_checkpoint, progress=progress)
+            checkpoint=read_checkpoint, progress=progress)
         checkpoint()
         emit_stage('Publishing Files', total_stages - 2, can_stop=False)
         files_outputs = [('.LINNET/FILES/INDEX.FIL', files_report['sha256'])]

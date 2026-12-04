@@ -82,7 +82,7 @@ jobs:
           name: linnet-downloads
           path: out/releases/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

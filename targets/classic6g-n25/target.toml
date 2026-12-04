@@ -33,6 +33,7 @@ lcd_format = "rgb565"
 capabilities = { video = true, cover_flow = true, games = true }
 game_presentation = "color320"
 coverflow_cache = "expanded"
+photo_grid = { header_height = 24, count_height = 24, columns = 5, rows = 3, thumb_width = 56, thumb_height = 56, packed = true }
 media_photo_width = 320
 media_photo_height = 212
 media_video_width = 320
@@ -47,15 +48,18 @@ h264_decoder = "s5l8702-vpu"
 mpeg4_decoder = "s5l8702-vpu"
 media_video_extensions = [".mp4", ".m4v", ".mov"]
 cop_display = false
-runtime_policy = { music_browse_index = true, extended_sound = true }
+runtime_policy = { music_browse_index = true, extended_sound = true, retail_clicker_routing = true }
 entry_address = 134217728
 load_address = 134217728
 mailbox_address = 201322496
 mailbox_bytes = 4096
 
 [retail]
+apple_library_model = "MB147"
+apple_library_folders = ["Music", "Photos", "Videos"]
 usb_vid = 1452
 usb_pid = 4705
+dfu_pid = 4643
 usb_identity_only = true
 sector_bytes = [512, 2048, 4096]
 board_names = []

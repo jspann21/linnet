@@ -2,7 +2,8 @@
 
 Media Manager is the Windows app for installing Linnet, preparing media, and
 managing your iPod. Download **LinnetSetup.exe** and the firmware ZIP for your
-model from [Releases](https://github.com/jspann21/linnet/releases). Run the
+model from [Releases](https://github.com/jspann21/linnet/releases) or use a
+matching local package. Nano 4G uses the native packages described below. Run the
 installer, then open **Linnet** from the Start menu. The optional portable ZIP
 runs after extraction.
 
@@ -35,6 +36,9 @@ Installation and use are at your own risk. Linnet is provided without warranty;
 to the extent permitted by law, its copyright holders and contributors are
 not liable for device damage or data loss. Read the [warranty and liability
 notice](../NOTICE.txt) and keep independent backups before changing your iPod.
+
+For Nano 4G, follow [Nano 4G installation](#nano-4g-installation). Use these
+steps for the other models.
 
 1. Download the ZIP for your iPod: choose `-user.zip` for everyday use or
    `-dev.zip` for diagnostics and Linnet Link. Classic 6G, 6.5G and 7G share the
@@ -69,6 +73,19 @@ Setup preserves existing media and Apple firmware and saves recovery backups.
 Keep those backups for removal or recovery; their location is listed under
 [Computer storage](#computer-storage-settings).
 
+### Nano 4G installation
+
+Fresh installation on a Nano running Apple software is unavailable until the
+installer can verify that device's NAND bad-block history. If Linnet is already
+installed, connect with Linnet Link for firmware management or select **Open
+Disk Mode** to prepare media. An update must match the installed Recovery image.
+Back up your media before changing the startup software.
+
+The Nano boots Linnet only. Its music library is separate from the Apple
+library. [Remove Linnet](#reinstall-or-remove-linnet) restores Apple startup.
+An iTunes factory restore is a separate operation that **erases all content
+and settings**.
+
 ## Prepare your library
 
 1. Connect the iPod in Disk Mode.
@@ -92,8 +109,9 @@ Available features depend on the iPod. Preparation also updates the on-device
 **Files** browser. See [device controls](navigation.md), [Files](files.md), and
 [video formats](video-format.md) for playback details.
 
-Preparing Music also includes compatible tracks that iTunes already copied to
-the iPod. To make files from `/Music` available in Apple software too, use
+On models with Apple library integration, Preparing Music also includes
+compatible tracks that iTunes already copied to the iPod. To add files from
+`/Music` to the Apple library on those models, use
 [Available in Apple OS](#make-folders-available-in-apple-os).
 
 Queue choices are saved for each iPod. After changing source files, prepare the
@@ -129,7 +147,7 @@ skipped. **Export M3U…** saves the selected playlist to your computer.
 
 ### Games
 
-On Photo, Video, and Classic, open **Games**, select the games you want, and
+On Nano 1G, Nano 4G, Photo, Video, and Classic, open **Games**, select the games you want, and
 choose **Update games on iPod**. Eject safely and restart Linnet. Built-in game
 packages are included with the app and firmware ZIPs.
 
@@ -151,8 +169,8 @@ review the conflict before saving. See [device menus](navigation.md).
 
 ## Make folders available in Apple OS
 
-Preparing media for Linnet and updating Apple's library are separate actions.
-On a supported device:
+Apple library updates are available for selected iPod models. The Nano 4G
+uses independent Apple and Linnet libraries. On a supported device:
 
 1. Prepare Music for Linnet first.
 2. Open **Preparation → Available in Apple OS → Choose folders…** and select
@@ -161,7 +179,7 @@ On a supported device:
    in those folders.
 
 Apple library updates require a supported iPod with FAT32 storage. Monochrome
-iPods offer Music only; Photo / Color offers Music and Photos; Video and Classic
+iPods offer Music only; Nano 1G and Photo / Color offer Music and Photos; Video and Classic
 also support Videos. Classic may ask you to reconnect in Apple Disk Mode to read
 its Apple identifier. Compatible plain-text Notes are read directly by Apple OS.
 Existing Apple tracks and playlists are preserved.
@@ -202,13 +220,22 @@ remove the desktop app.
 
 ## Update firmware and startup settings
 
-Connect in Disk Mode and open **iPod setup → Change firmware…**. Choose a new
-matching ZIP, then **Update firmware**. This also switches between User and
-Developer builds. Eject safely when the app says the update is ready. Media and
-settings are kept.
+For an installed Nano 4G, choose **Eject safely** if it is in Disk Mode.
+Select the running Nano in Media Manager, then **Change build…**. Choose User
+or Developer firmware, or a matching Nano player update ZIP. Updates keep
+media and settings. Leave USB connected through startup verification.
 
-When **Startup** offers **Start automatically**, choose the default system and
-**Save**. Its startup selector also lets you hold **MENU** while the iPod starts
+For other supported iPods, connect in Disk Mode and open **iPod setup → Change
+firmware…**. Choose a new
+matching User or Developer ZIP, then **Update firmware**. On iPod Video, Photo,
+and 4th-generation monochrome models with a User startup selector, the first
+Developer update also updates the startup selector. Windows asks for
+administrator approval when the selector is installed in the firmware partition.
+The updated selector starts either build, so later switches only update the OS.
+Eject safely when the app says the update is ready. Media and settings are kept.
+
+On other models, when **Startup** offers **Start automatically**, choose the
+default system and **Save**. Its startup selector also lets you hold **MENU** while the iPod starts
 for a one-time choice. If the app shows **Read startup settings** while Linnet
 Link is connected, choose it to open Disk Mode and read these controls.
 
@@ -218,8 +245,10 @@ update**; finish it before changing other startup settings.
 
 ## Reinstall or remove Linnet
 
-To reinstall, use **Change firmware…**, choose a matching ZIP, and **Update
-firmware**. Settings and prepared media are retained.
+For a Nano 4G running Linnet, **Change build…** requires a player update that
+matches its installed Recovery. After removal, Media Manager cannot currently
+[reinstall Linnet on the Nano](#nano-4g-installation).
+Other models use **Change firmware…**, then **Update firmware**.
 
 To remove Linnet:
 
@@ -236,10 +265,19 @@ system files, settings, and prepared libraries. The Music, Photos, Videos, and
 Notes folders remain. Media prepared only for Linnet may need an Apple library
 sync to appear in Apple OS. A verified recovery backup is required.
 
-**Classic:** removal requires a Developer build with Linnet Link. If using a
-User build, install the matching Developer ZIP and eject safely to start it,
-then reconnect in Linnet Disk Mode. Keep the original bootloader backup. During
-removal, the iPod restarts into Apple software; its USB disk must appear in
+**Nano 4G.** Removal restores Apple startup and verifies the originals in
+Music, Photos, Videos, Notes, and the Apple music folder before deleting
+Linnet's private files. Restore any wanted Trash items before confirming. A
+factory restore in iTunes erases the entire device and is separate from removal.
+
+**Classic:** User builds support removal directly from Linnet Disk Mode. Keep
+the original bootloader backup. Media Manager safely ejects into the saved
+recovery monitor and restores the original boot flash. If older firmware rejects
+recovery eject, update to the latest Classic User ZIP, eject safely, start the
+updated Linnet OS, then choose **Settings → USB Disk Mode** and reconnect to
+retry removal. This uses the updated OS's Disk Mode even if the installed Boot
+image is older. During removal, the iPod
+restarts into the previous startup software; its USB disk must appear in
 Windows for cleanup to finish. Follow the reconnect dialog if it does not.
 If cleanup is interrupted, reconnect the same iPod and choose **Remove…** again.
 
@@ -258,7 +296,9 @@ Review the app's removal confirmation to see which files will change.
 | Problem | What to do |
 | --- | --- |
 | iPod not found | Enter Apple Disk Mode using the instructions in **iPod setup**, try a direct USB port, then **Find or switch iPod** again. |
-| USB detected but storage unavailable | Assign the existing FAT32 volume a drive letter in Windows Disk Management, then search again. |
+| FAT32 volume has no drive letter | Assign the existing volume a drive letter in Windows Disk Management, then search again. |
+| Disk appears to be Mac-formatted | Check it on a Mac and copy any files you want to keep. Media Manager needs MBR and FAT32. Restoring the iPod in iTunes for Windows erases it and prepares it for Windows. |
+| Windows reports no accessible storage | Re-enter Apple Disk Mode, then choose **Find iPod**. If Windows still reports no media, check whether the iPod itself can read its storage. |
 | Reading the collection takes a long time | Large libraries take longer, especially on the first read. Check progress or choose **Stop**. If iTunes is syncing, let it finish before refreshing. |
 | Firmware ZIP moved, missing, or rejected | Choose **Choose ZIP…** again and select a ZIP for the detected model. Leave it unextracted. |
 | Classic installation reports an unreadable disk block | Windows reported a bad block for this iPod during the installation attempt. Back up readable files and have the disk checked before resuming; reinstalling cannot repair damaged sectors. |
@@ -282,10 +322,10 @@ details**.
 
 ### Take an iPod screenshot
 
-With a Developer or Trace build running through Linnet Link, choose
+With a Developer or Trace build, or a Nano 4G User build, running through Linnet Link, choose
 **Screenshot…** in the device card at the bottom of the sidebar. Use **Copy
 image** or **Save PNG…** in the preview. Screenshots require the running Linnet
-OS; they are unavailable in Disk Mode and User builds.
+OS. Disk Mode and Recovery do not offer screenshots.
 
 <details>
 <summary>Running Media Manager from source</summary>
@@ -294,7 +334,7 @@ Follow the [Windows source setup](../README.md#develop-on-windows). Supply
 `ffmpeg.exe` and `ffprobe.exe` on PATH, or choose their folder under **Settings →
 Advanced preparation → FFmpeg (source builds)**.
 
-To compile firmware during installation, open **iPod setup → Build from source
+On Photo, Video, Classic, or monochrome 4G, open **iPod setup → Build from source
 (advanced)** and enable **Compile firmware on this computer**, then choose User
 or Developer firmware. This requires the configured source checkout and
 compiler. See [source installation](../README.md#open-media-manager-from-source)

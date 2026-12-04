@@ -921,21 +921,61 @@ def _mp4_frames(track, reader, codec, tags, atoms, rate):
     return frames - lead - tail
 
 
+class _MP3TagReader:
+    """Keep Mutagen's APE and ID3v1 footer probes off the active audio read."""
+    def __init__(self, stream):
+        self.stream = stream
+        self.name = stream.name
+        self.end = stream.seek(0, os.SEEK_END)
+        self.tail_offset = max(0, self.end - 160)
+        stream.seek(self.tail_offset)
+        self.tail = io.BytesIO(stream.read(160))
+        self.active = stream
+        self.seek(0)
+
+    def __getattr__(self, name):
+        return getattr(self.active, name)
+
+    def tell(self):
+        return self.active.tell() + (self.tail_offset if self.active is self.tail else 0)
+
+    def seek(self, offset, whence=os.SEEK_SET):
+        if whence == os.SEEK_CUR:
+            offset += self.tell()
+        elif whence == os.SEEK_END:
+            offset += self.end
+        elif whence != os.SEEK_SET:
+            raise ValueError('invalid seek origin')
+        if offset >= self.tail_offset:
+            self.active = self.tail
+            return self.tail_offset + self.tail.seek(offset - self.tail_offset)
+        self.active = self.stream
+        return self.stream.seek(offset)
+
+
 def _quick_metadata(path: Path, cancelled=lambda: False, *, include_cover=False,
-                    allow_unknown=False) -> dict | None:
+                    allow_unknown=False, device_file=False) -> dict | None:
     """Use optional in-process tag readers for well identified containers."""
     try:
         import mutagen
     except ImportError:
         return None
     # Raw AAC still needs probing; MP4's sample entry identifies its codec.
-    if path.suffix.lower() not in (".mp3", ".m4a", ".m4b", ".flac", ".flc", ".ogg", ".opus", ".ops", ".wv"):
+    suffix = path.suffix.lower()
+    if suffix not in (".mp3", ".m4a", ".m4b", ".flac", ".flc", ".ogg", ".opus", ".ops", ".wv"):
         return None
     stream = None
     try:
-        stream = path.open('rb')
+        if device_file and suffix == '.mp3' and os.name == 'nt':
+            # Tag reads jump between the footer and header. Sequential Windows
+            # read-ahead would transfer unused audio over USB at each jump.
+            stream = open(path, 'rb', opener=lambda name, flags: os.open(name, flags | os.O_RANDOM))
+        else:
+            stream = path.open('rb')
         reader = _CancellableReader(stream, cancelled)
-        audio = mutagen.File(reader, easy=path.suffix.lower() not in ('.m4a', '.m4b'))
+        if suffix == '.mp3':
+            reader = _MP3TagReader(reader)
+        audio = mutagen.File(reader, easy=suffix not in ('.m4a', '.m4b'))
         _check_cancel(cancelled)
         mp3_cover = None
         if include_cover and type(audio).__name__ == 'EasyMP3' and audio.tags is not None:
@@ -1511,6 +1551,7 @@ def _device_media_path(path: Path, root: Path, alias_cache: dict[Path, str] | No
     _plain(path, root, parents=parents)
     path = Path(canonical) if canonical is not None else path.resolve(strict=True)
     path.relative_to(root)
+    short_path = path
     if os.name == "nt" and alias_cache is not None:
         actual = []
         cursor = root
@@ -1523,11 +1564,6 @@ def _device_media_path(path: Path, root: Path, alias_cache: dict[Path, str] | No
                 raise ValueError(f"Cannot resolve the iPod FAT short name: {cursor}")
             actual.append(alias_cache[cursor])
         short_path = root.joinpath(*actual)
-        if short_path != path:
-            _plain(short_path, root, parents=parents)
-            if short_path.resolve(strict=True) != path:
-                raise ValueError(f"FAT short name changed during compilation: {path}")
-        path = short_path
     elif os.name == "nt":
         get_short = ctypes.windll.kernel32.GetShortPathNameW
         get_short.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
@@ -1554,10 +1590,17 @@ def _device_media_path(path: Path, root: Path, alias_cache: dict[Path, str] | No
                     if alias_cache is not None:
                         alias_cache[cursor] = short_part
             actual.append(short_part)
-        path = root.joinpath(*actual)
-    relative = "/" + path.relative_to(root).as_posix().upper()
-    if not safe_media_path(relative):
+        short_path = root.joinpath(*actual)
+    short_name = short_path.relative_to(root).as_posix()
+    relative = "/" + short_name.upper()
+    # Windows can enumerate an OEM alias that it cannot reopen by its Unicode
+    # spelling. Let the Media Manager normalize it using the original long name.
+    if not short_name.isascii() or not safe_media_path(relative):
         raise UnsupportedMediaPath(f"Existing file has no firmware-compatible FAT short path: {path}")
+    if alias_cache is not None and short_path != path:
+        _plain(short_path, root, parents=parents)
+        if short_path.resolve(strict=True) != path:
+            raise ValueError(f"FAT short name changed during compilation: {path}")
     return relative
 
 
@@ -1583,6 +1626,13 @@ def compile_music(source: Path, output: Path, *, ffprobe: str | None = None,
     source, output = Path(source).resolve(), Path(output).resolve()
     if not source.is_dir() or output == source or source in output.parents or output in source.parents:
         raise ValueError("output must be outside the source music directory")
+    from .inventory import allows_apple_media
+    if device_root is not None and not allows_apple_media(target):
+        music_root = Path(device_root).resolve(strict=True) / 'Music'
+        if include_roots is None:
+            include_roots = [music_root] if source == music_root.parent else [source]
+        if any(not Path(folder).resolve().is_relative_to(music_root) for folder in include_roots):
+            raise ValueError("Use the Nano's Music folder to prepare Linnet audio")
     roots = None
     if include_roots is not None:
         roots = []
@@ -1694,7 +1744,7 @@ def _read_metadata(path: Path, ffprobe: str | None, existing: bool, cancelled=la
             except Exception:
                 pass
         return metadata
-    metadata = _quick_metadata(path, cancelled, include_cover=include_cover) if existing else None
+    metadata = _quick_metadata(path, cancelled, include_cover=include_cover, device_file=True) if existing else None
     _check_cancel(cancelled)
     if metadata is None and ffprobe:
         metadata = _probe(path, ffprobe, exact_frames=not existing, cancelled=cancelled)
@@ -1850,8 +1900,9 @@ def _compile_music_stage(source: Path, output: Path, *, metadata_pool, ffprobe: 
     coverflow_originals = {}
     coverflow_enabled = bool(target and TARGETS[target].get('capabilities', {}).get('cover_flow', False))
     art_cache: dict[Path, int] = {}
+    from .inventory import allows_apple_media
     from .retail_media import available_tracks, metadata as retail_metadata
-    retail = available_tracks(device_root) if device_root is not None else {}
+    retail = available_tracks(device_root) if device_root is not None and allows_apple_media(target) else {}
     retail_artwork = None
     folder_covers: dict[Path, Path | None] = {}
     file_covers: dict[Path, tuple[tuple[int, int, int, int], int]] = {}
@@ -2246,7 +2297,7 @@ def _compile_music_stage(source: Path, output: Path, *, metadata_pool, ffprobe: 
     if coverflow_enabled:
         from .coverflow import prepare
         prepare(database, output, output / 'COVERS.CFL', originals=coverflow_originals,
-                cache=cache, bypass_cache=bypass_cache,
+                cache=cache, bypass_cache=bypass_cache, art_directory=output / 'ART',
                 packed=target == 'video5g-m25',
                 row_major=TARGETS[target].get('presentation_profile') == 'color320')
     report = dict(format="PODB", integrity="sha256" if verification == "full" else "metadata", tracks=len(records), groups=len(groups),

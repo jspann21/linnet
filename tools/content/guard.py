@@ -18,7 +18,16 @@ class LinnetInstallationRequired(ValueError):
 def require_linnet(identity):
     """Require a complete installation on the caller's refreshed device."""
     from tools.studio.installer import installed_state
+    from tools.studio.targets import TARGETS
 
+    spec = TARGETS[identity['target_id']]
+    if identity['target_id']=='nano4g-n58s' and identity.get('native_target_id')=='nano4g-n58s':
+        from tools.studio.nano4_native_media import require
+        try:require(identity)
+        except ValueError as error:raise LinnetInstallationRequired(str(error)) from error
+        return
+    if not spec.get('build_enabled', True):
+        raise LinnetInstallationRequired(spec['bringup_blocker'])
     root = Path(identity['root'])
     guarded_path(root / '.LINNET', root)
     state = installed_state(root, identity['target_id'])['state']

@@ -10,6 +10,10 @@ struct ln_sha256 {
 };
 void ln_sha256_init(struct ln_sha256 *state);
 void ln_sha256_update(struct ln_sha256 *state, const uint8_t *bytes, size_t size);
+/* Callback follows at most4096 actually hashed bytes. The caller exclusively
+ * retains the input; servicing progress must not mutate/reenter its owner. */
+void ln_sha256_update_progress(struct ln_sha256 *state,const uint8_t *bytes,size_t size,
+    void (*progress)(void *context),void *context);
 void ln_sha256_finish(struct ln_sha256 *state, uint8_t digest[32]);
 /* Boot optimization only: call after ARC idle proof, before admitting service.
  * SHA and CRC share the verified copy. Failure retains SDRAM implementations;

@@ -35,6 +35,7 @@ Implementation entry points: [music compiler](../tools/content/music.py),
 | Utilities | Alarms with measured wake behavior, world clocks, stopwatch/laps, host-prepared contacts and calendar events, and a persisted combination screen lock. |
 | Languages | Broader glyph coverage, translated menus, and matching input/search rules. |
 | Accessories and TV output | Physically qualify M25 TV output; add TV output on other backends and support for additional dock/car/remote protocols, radio accessories, and recording. |
+| Nano 4G | Qualify additional flash variants, long-running playback and power interruptions; improve dense video playback and journal write speed. See the [hardware notes](../targets/nano4g-n58s/README.md). |
 | Hardware variants | Extend support to additional boards, storage adapters, panels, and NOR chips. |
 | Apple interoperability | Expand supported Apple media formats and folder/path handling. |
 | Optional expansion | Assess local recommendations, proprietary stock features, protected purchases/Audible, and commercial iPod games separately. Consider macOS/Linux packaging and CD ripping. |

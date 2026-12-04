@@ -53,6 +53,17 @@ static inline void ln_write_le64(uint8_t *p, uint64_t value)
 
 static inline int ln_bytes_equal(const uint8_t *a, const uint8_t *b, uint32_t length)
 {
+#if defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE) && defined(LINNET_IMAGE_OS)
+    if(!(((uintptr_t)a|(uintptr_t)b)&3u)){
+        a=__builtin_assume_aligned(a,4);b=__builtin_assume_aligned(b,4);
+        while(length>=16u){
+            uint32_t left[4],right[4];
+            __builtin_memcpy(left,a,16);__builtin_memcpy(right,b,16);
+            if((left[0]^right[0])|(left[1]^right[1])|(left[2]^right[2])|(left[3]^right[3]))return 0;
+            a+=16;b+=16;length-=16;
+        }
+    }
+#endif
     for (uint32_t i = 0; i < length; ++i)
         if (a[i] != b[i]) return 0;
     return 1;

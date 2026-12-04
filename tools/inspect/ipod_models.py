@@ -13,12 +13,14 @@ GENERATIONS = {
     'SECOND': ('iPod (2nd generation)', None),
     'THIRD': ('iPod (3rd generation)', None),
     'FOURTH': ('iPod (4th generation, monochrome)', 'ipod4g-q21'),
+    'NANO_1': ('iPod nano (1st generation)', 'nano1g-a1137'),
     'PHOTO': ('iPod Photo / Color', 'photo4g-p98'),
     'VIDEO_1': ('iPod Video (5th generation)', 'video5g-m25'),
     'VIDEO_2': ('iPod Video (5th generation, Late 2006 / 5.5G)', 'video5g-m25'),
     'CLASSIC_1': ('iPod classic (2007 / 6th generation)', 'classic6g-n25'),
     'CLASSIC_2': ('iPod classic (2008 / 6.5th generation)', 'classic6g-n25'),
     'CLASSIC_3': ('iPod classic (Late 2009 / 7th generation)', 'classic6g-n25'),
+    'NANO_4': ('iPod nano (4th generation)', 'nano4g-n58s'),
 }
 
 
@@ -27,6 +29,8 @@ def normalize_model(value):
     if not isinstance(value, str):
         return None
     value = value.strip().upper()
+    if re.fullmatch(r'(?:[A-C][0-9]{3}|[0-9]{4})(?:[A-Z]{1,3}(?:/A)?)?', value):
+        value = 'M' + value
     if value in MODELS:
         return value
     # Only known bases may lose a regional suffix. A1238 is a shared regulatory
@@ -34,9 +38,6 @@ def normalize_model(value):
     for base in sorted(MODELS, key=len, reverse=True):
         if re.fullmatch(re.escape(base) + r'[A-Z]{1,3}(?:/A)?', value):
             return base
-    if re.fullmatch(r'[A-C][0-9]{3}', value) or re.fullmatch(r'[0-9]{4}', value):
-        base = 'M' + value
-        return base if base in MODELS else None
     return None
 
 
@@ -53,6 +54,13 @@ def model_info(model):
                 original_capacity_gb=capacity, color=color, target_id=target)
 
 
+def serial_models(product_serial):
+    """Known order numbers for an 11-character Apple product serial."""
+    if isinstance(product_serial, str) and re.fullmatch(r'[A-Z0-9]{11}', product_serial.upper()):
+        return SERIAL_MODELS.get(product_serial.upper()[-3:], ())
+    return ()
+
+
 def identify(model=None, *, product_serial=None, target=None):
     """Prefer a live product serial; retain conflicts as diagnostic metadata.
 
@@ -61,10 +69,8 @@ def identify(model=None, *, product_serial=None, target=None):
     Only legacy 11-character product serials use this three-character table.
     """
     saved = model_info(model)
-    candidates = set()
-    if isinstance(product_serial, str) and re.fullmatch(r'[A-Z0-9]{11}', product_serial.upper()):
-        candidates = set(SERIAL_MODELS.get(product_serial.upper()[-3:], ()))
-    live = model_info(next(iter(candidates))) if len(candidates) == 1 else None
+    candidates = serial_models(product_serial)
+    live = model_info(candidates[0]) if len(candidates) == 1 else None
     selected = live or saved
     if selected is None:
         return dict(model_identity_status='unknown', model_identity_source='unavailable')

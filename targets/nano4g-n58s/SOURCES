@@ -1,0 +1,10 @@
+targets/nano4g-n58s/motion.c
+targets/nano4g-n58s/orientation.c
+targets/nano4g-n58s/orientation_frame.c
+targets/nano4g-n58s/presentation.c
+targets/nano4g-n58s/rtc.c
+targets/nano4g-n58s/rtc_calendar.c
+targets/nano4g-n58s/pmu.c
+targets/nano4g-n58s/battery.c
+targets/nano4g-n58s/boot_display.c
+targets/nano4g-n58s/bootstrap/native_apple_restore.c

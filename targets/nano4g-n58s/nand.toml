@@ -1,0 +1,39 @@
+# Hardware facts recovered from Apple's N58 Disk Mode 1.0.4 tables.
+# The reference inventory does not qualify writes. The separate backup-only
+# experiment policy below does not enable an ordinary installation.
+version = 1
+reference_only = true
+source_archive = "x12430000_Recovery.ipsw"
+archive_sha256 = "f2662f4dea90ab12386dd59611ff6b3b422efe9ed02b785749917afb31d8b973"
+decoded_body_sha256 = "abedf589ebc15f0b238a4a4bc52d8ece2cd5b2e63abe9f598c233e94599b7c80"
+table_offset = 207312 # 0x329d0; thirteen 20-byte records
+page_bytes = 4096
+pages_per_block = 128
+
+# Prefixes describe chip families. The complete READID response must also be
+# retained; prefix matching alone cannot qualify dies, timing, or bad blocks.
+chips = [
+  { id_prefix = "ECD7D529", vendor = "Samsung", blocks = 8192, spare_bytes = 218, ecc_field = 8 },
+  { id_prefix = "ECD59429", vendor = "Samsung", blocks = 4096, spare_bytes = 218, ecc_field = 8 },
+  { id_prefix = "ECD514B6", vendor = "Samsung", blocks = 4096, spare_bytes = 128, ecc_field = 4 },
+  { id_prefix = "ECD755B6", vendor = "Samsung", blocks = 8192, spare_bytes = 128, ecc_field = 4 },
+  { id_prefix = "ADD514B6", vendor = "Hynix", blocks = 4096, spare_bytes = 128, ecc_field = 4 },
+  { id_prefix = "ADD755B6", vendor = "Hynix", blocks = 8192, spare_bytes = 128, ecc_field = 4 },
+  { id_prefix = "98D594BA", vendor = "Toshiba", blocks = 4096, spare_bytes = 218, ecc_field = 8 },
+  { id_prefix = "98D795BA", vendor = "Toshiba", blocks = 8192, spare_bytes = 218, ecc_field = 8 },
+  { id_prefix = "89D5943E", vendor = "Intel", blocks = 4096, spare_bytes = 218, ecc_field = 8 },
+  { id_prefix = "89D7D53E", vendor = "Intel", blocks = 8192, spare_bytes = 218, ecc_field = 8 },
+  { id_prefix = "2CD5943E", vendor = "Micron", blocks = 4096, spare_bytes = 218, ecc_field = 8 },
+  { id_prefix = "2CD7D53E", vendor = "Micron", blocks = 8192, spare_bytes = 218, ecc_field = 8 },
+  { id_prefix = "2CD7943E", vendor = "Micron", blocks = 8192, spare_bytes = 218, ecc_field = 12 },
+]
+
+[boot_backup_research]
+# A chip-family experiment, not a model/order-number or unit allowlist.
+# Other recorded families remain read-only until their program path is checked.
+candidate_chip_families = ["98D594BA"]
+qualified = false
+physical_block = 0
+primary_bank_writes = false
+require_verified_primary_apple_image = true
+require_verified_vsvfl_context = true

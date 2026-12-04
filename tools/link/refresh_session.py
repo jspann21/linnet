@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 import uuid
+from tools.inspect.windows_runtime import powershell_executable
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = (Path(os.environ.get('LOCALAPPDATA', Path.home() / 'AppData/Local')) /
@@ -182,7 +183,7 @@ class Windows:
 def _usb_nodes():
     # Fixed query: client requests cannot supply PowerShell or instance paths.
     script = r"""$ErrorActionPreference='Stop'; @(Get-PnpDevice -PresentOnly | Where-Object {$_.InstanceId -like 'USB\VID_*' -and $_.InstanceId -notlike '*&MI_*'} | ForEach-Object { $p=Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_LocationPaths -ErrorAction SilentlyContinue; $parent=Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_Parent -ErrorAction SilentlyContinue; $address=Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_Address -ErrorAction SilentlyContinue; [pscustomobject]@{id=$_.InstanceId; locations=@($p.Data); status=$_.Status; parent=$parent.Data; port=$address.Data} }) | ConvertTo-Json -Compress"""
-    result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
+    result = subprocess.run([powershell_executable(), '-NoProfile', '-NonInteractive', '-Command', script],
                             capture_output=True, text=True, timeout=30, check=True,
                             creationflags=subprocess.CREATE_NO_WINDOW)
     data = json.loads(result.stdout or '[]')

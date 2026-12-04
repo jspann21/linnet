@@ -40,6 +40,14 @@ enum ln_storage_file { LN_STORAGE_OS0=0,LN_STORAGE_OS1=1,LN_STORAGE_BOOT0=2,
 /* Disjoint proof plus physical-write-unit geometry for banked game records. */
 bool ln_storage_game_saves_available(void);
 void ln_storage_init(void);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+/* Private Root-aware update; common FAT access stays locked through restart.
+ * No v3 Boot-file update or automatic failed-write replay is admitted. */
+int ln_storage_native_update_begin(const uint8_t *image,uint32_t bytes,const uint8_t root_sha256[32]);
+bool ln_storage_native_update_frozen(void);
+int ln_storage_native_relocation_begin(const uint8_t request[72]);
+bool ln_storage_native_relocation_frozen(void);
+#endif
 void ln_storage_step(void);
 /* Executive-only entry: full runtime must run after the bounded storage step. */
 void ln_storage_step_deferred(void);
@@ -49,6 +57,27 @@ bool ln_storage_busy(void);
 bool ln_storage_async_read_available(void);
 #endif
 bool ln_storage_mounted(void);
+#ifdef LINNET_N58_ROOT_PREPARE_CANDIDATE
+/* Read-only bootstrap observation of the ordinary OS FAT owner. Coordinates
+ * are INTERNAL512 sectors relative to its exported ATA media window, after
+ * native MBR/BPB scaling. They are not whole-mapper LBAs or Windows blocks.
+ * Requires a mounted read-only, idle owner and idle healthy block device.
+ * Caller supplies disjoint output, freezes owners, and separately binds the
+ * mapper epoch/window before a fresh independent FAT mount. No grant is made. */
+struct ln_storage_readonly_volume {
+    uint64_t partition,sectors,disk_sectors;
+    uint32_t mount_epoch;
+};
+bool ln_storage_readonly_volume(struct ln_storage_readonly_volume *out);
+#ifdef LINNET_N58_INITIAL_COMMISSION_CANDIDATE
+/* Freeze this real idle read-only FAT owner for one exact native reader.
+ * The read-only adapter has no flush/power contract. Require every block slot
+ * fully released, disable speculative admission and abandon its FAT context.
+ * No resume exists; only the completed native owner may return to its loader. */
+bool ln_storage_initial_commission_freeze(const void *owner,uint32_t mapper_epoch,uint32_t mount_epoch);
+bool ln_storage_initial_commission_frozen(const void *owner,uint32_t mapper_epoch,uint32_t mount_epoch);
+#endif
+#endif
 #if defined(LINNET_TARGET_VIDEO5G_M25) && defined(LINNET_IMAGE_OS)
 #include "services/storage/resident.h"
 bool ln_storage_resident_admit(struct ln_resident_media *,const char *const *paths,
@@ -73,6 +102,8 @@ int ln_storage_music_disk_ready(void);
 #endif
 uint32_t ln_storage_disk_sector_bytes(void);
 bool ln_storage_startup_complete(void);
+/* Terminal service admission/I/O failure, without exposing mutable state. */
+bool ln_storage_failed(uint32_t *reason);
 bool ln_storage_prepared(void);
 /* 1 writable,0 pending directory proof renewal,-1 unavailable/unsafe.
  * Starts bounded asynchronous proof work only with no active storage owner. */

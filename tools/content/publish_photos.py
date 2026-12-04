@@ -14,7 +14,7 @@ import time
 import uuid
 import zlib
 
-from .photos import HEADER, PHOTO, MAX_FILE, inspect
+from .photos import HEADER, PHOTO, MAX_FILE, PACKED_TARGETS, inspect
 from .host_state import file_stamp
 from .publish import (_plain, _bounded, _hash, _copy_verified, inspect_target, _exclusive,
                       _publish_library, _volume_guard, _finish_backups, _write_receipt,
@@ -123,7 +123,7 @@ def _publish_packs(packs, identity, root, candidate_bytes, grid_bytes):
                 guard(); _plain(part, root); part.mkdir(exist_ok=True)
             temporary = active.parent/('P'+os.urandom(4).hex().upper()[:7]+'.TMP')
             _plain(temporary, root)
-            _copy_verified(source, temporary, item, root, guard)
+            _copy_verified(source, temporary, item, root, guard, native_identity=identity)
             guard()
             if active.exists():
                 raise RuntimeError(f'photo pack appeared during publication: {active}')
@@ -189,7 +189,8 @@ def publish_photos(package, *, disk_number, expected_disk_serial,
     root = Path(identity['root'])
     from .media_manager import _identify
     target = identity.get('native_target_id') or _identify(identity)['target_id']
-    if candidate['version'] != (0 if target == 'photo4g-p98' else 1):
+    from .photo_grid import GRID_SHAPES
+    if target not in GRID_SHAPES or candidate['version'] != int(target in PACKED_TARGETS):
         raise ValueError('photo package layout differs from the device target')
     if package.drive.casefold() == root.drive.casefold():
         raise ValueError('photo package must be staged on a different volume from the iPod')

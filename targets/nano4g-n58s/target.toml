@@ -1,0 +1,82 @@
+# The installed Nano uses its native OS updater and storage handoff.
+id = "nano4g-n58s"
+name = "Linnet for iPod nano (4th generation)"
+aliases = ["nano4g", "ipod-nano4g", "a1285", "n58s"]
+image_target = 1285
+board_id = "n58s"
+model_alias = "a1285"
+soc = "s5l8720"
+hal_family = "s5l8720"
+audio_codec = "unassigned"
+cpu = "arm1176jzf-s"
+architecture = "armv6"
+endianness = "little"
+# Zero requests the HAL's admitted fixed profile; it is not a claimed rate.
+active_clock_hz = 0
+idle_clock_hz = 0
+build_enabled = false
+bringup_blocker = "Use Linnet Link for installed firmware and Linnet Disk Mode for media."
+stock_install_blocker = "Fresh Nano 4G installation is unavailable. The portable installer has not been qualified to preserve this device's NAND bad-block history."
+sdram_address = 134217728
+sdram_bytes = 33554432
+os_capacity_bytes = 4194304
+resident_limit_bytes = 4194304
+stage_address = 142606336
+stage_bytes = 4194304
+recovery_snapshot_address = 150994944
+recovery_snapshot_bytes = 1048576
+storage_max_read_sectors = 192
+lcd_width = 240
+lcd_height = 320
+lcd_format = "rgb565"
+capabilities = { photos = true, video = true, files = true, demo = false, themes = true, cover_flow = true, games = true }
+game_presentation = "portrait240"
+coverflow_cache = "compact"
+runtime_policy = { audio_render_reserve = true }
+cop_display = false
+photo_grid = { header_height = 24, count_height = 0, columns = 5, rows = 5, thumb_width = 40, thumb_height = 30, packed = true }
+media_photo_width = 240
+media_photo_height = 320
+media_video_width = 224
+media_video_height = 168
+media_video_fps = 15
+media_video_color = "rgb565"
+media_video_backend = "ipvf"
+video_catalog_cache = "paged"
+media_art_side = 128
+media_video_extensions = [".ipvf"]
+entry_address = 134217728
+load_address = 134217728
+mailbox_address = 167768064
+mailbox_bytes = 4096
+
+[retail]
+usb_vid = 1452
+usb_pid = 4707
+dfu_pid = 4645
+wtf_pid = 4675
+usb_identity_only = true
+sector_bytes = [512, 2048, 4096]
+board_names = ["N58", "N58s"]
+model_numbers = ["MB480", "MB598", "MB651", "MB654", "MB657", "MB660", "MB663", "MB666", "MB732", "MB735", "MB739", "MB742", "MB745", "MB748", "MB751", "MB754", "MB903", "MB905", "MB907", "MB909", "MB911", "MB913", "MB915", "MB917", "MB918"]
+regulatory_models = ["A1285"]
+
+[installer]
+enabled = false
+boot_layout = "unavailable"
+file_loader = "disabled/disabled"
+wrapper_model = "NONE"
+wrapper_checksum_seed = 0
+
+[resources]
+music_titles_address = 155189248
+music_titles_bytes = 1048576
+coverflow_catalog_slots = 256
+
+# Installed Linnet Disk Mode has its own verified media and installation protocol.
+[native_storage]
+usb_vid = 4617
+usb_pid = 20559
+model = "LINNET IPOD NANO USB Device"
+friendly_name = "LINNET IPOD NANO"
+sector_bytes = [512, 2048, 4096]

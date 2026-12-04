@@ -4,11 +4,12 @@ import os
 from pathlib import Path
 import subprocess
 import time
+from tools.inspect.windows_runtime import powershell_executable
 
 def disks():
     if os.name == 'nt':
         script = "Get-CimInstance Win32_DiskDrive | Select-Object DeviceID,Model,SerialNumber,PNPDeviceID | ConvertTo-Json -Compress"
-        result = subprocess.run(['powershell', '-NoProfile', '-Command', script], capture_output=True, text=True, timeout=5, check=True)
+        result = subprocess.run([powershell_executable(), '-NoProfile', '-Command', script], capture_output=True, text=True, timeout=5, check=True)
         value = json.loads(result.stdout.strip() or '[]')
         if value is None:
             return []

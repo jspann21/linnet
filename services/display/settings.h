@@ -9,6 +9,9 @@ void ln_display_settings_diagnostics(uint32_t words[8]);
 bool ln_display_settings_boot_ready(void);
 bool ln_display_clock_12(void);
 void ln_display_clock_toggle(void);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+void ln_display_rotation_set(bool locked);
+#endif
 /* Terminal shutdown/Sync flush bypasses theme presentation; normal runtime uses
  * step_ready below. Paused/stopped audio admission remains required for all I/O. */
 void ln_display_settings_step(bool may_write);

@@ -9,6 +9,18 @@ class Transport(Protocol):
     def close(self) -> None: ...
 
 
+def discover():
+    from .nano4_link import NativeTransport
+    return SerialTransport.discover() + NativeTransport.discover()
+
+
+def open_transport(port):
+    if port.startswith('apple:'):
+        from .nano4_link import NativeTransport
+        return NativeTransport(port)
+    return SerialTransport(port)
+
+
 class SerialTransport:
     OPEN_SETTLE_SECONDS = 1.0
     DTR_RESET_SECONDS = 0.5

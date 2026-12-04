@@ -9,19 +9,19 @@ from tools.inspect.image import inspect, verify_device_report
 from .identity import decode, decode_crash, CAP_UPLOAD, CAP_RAM_BOOT, CAP_CRASH
 from .protocol import Command
 from .session import Session, AmbiguousCommand
-from .transport import SerialTransport
+from .transport import SerialTransport, discover, open_transport
 
 def connect(port=None, serial_number=None, deadline_seconds=15):
     """Probe only a selected port or identified Linnet USB endpoints."""
     deadline = time.monotonic() + deadline_seconds
     errors = []
     while time.monotonic() < deadline:
-        inventory = SerialTransport.discover()
+        inventory = discover()
         candidates = [p for p in inventory
                       if (not port or p['port'] == port)
                       and (not serial_number or p['serial_number'] == serial_number)
                       and (port or serial_number or (p.get('vid'), p.get('pid')) == (0x1209, 0x504a)
-                           or 'Linnet' in (p['description'] or ''))]
+                           or p.get('transport')=='nano4-native' or 'Linnet' in (p['description'] or ''))]
         if serial_number and len(candidates) > 1:
             raise RuntimeError("multiple USB endpoints have the requested serial identity")
         if not port and not serial_number and len(candidates) > 1:
@@ -29,9 +29,9 @@ def connect(port=None, serial_number=None, deadline_seconds=15):
         for candidate in candidates:
             session = None
             try:
-                session = Session(SerialTransport(candidate['port']), timeout=2)
+                session = Session(open_transport(candidate['port']), timeout=2)
                 identity = decode(session.hello())
-                if not candidate['serial_number']:
+                if not candidate['serial_number'] and candidate.get('transport')!='nano4-native':
                     raise RuntimeError("Linnet USB endpoint has no stable hardware serial identity")
                 return session, candidate, identity
             except (ValueError, RuntimeError, OSError) as exc:
@@ -62,26 +62,47 @@ def _save(path, value):
             time.sleep(.025 * (attempt + 1))
 
 
-def wait_ready(serial_number, *, expected=None, generation=None, library=False, timeout=60):
-    """Wait using read-only requests; never replay the action that caused a transition."""
-    if not serial_number or not 0 < timeout <= 600:
-        raise ValueError('readiness requires a USB serial and a timeout in (0, 600] seconds')
-    if expected and expected['profile'] == 'release':
+def wait_ready(serial_number=None, *, port=None, expected=None, generation=None, library=False, timeout=60, progress=None, cancelled=None, native_recovery_handler=None):
+    """Observe startup; an explicit native handler may select failed recovery.
+
+    With no handler this uses read-only requests. The action that caused the
+    transition is never replayed.
+    """
+    native=bool(port and port.startswith('apple:'))
+    if (not serial_number and not native) or not 0 < timeout <= 600 or (serial_number and port):
+        raise ValueError('readiness requires a USB serial or selected native endpoint and a timeout in (0, 600] seconds')
+    if expected and expected['profile'] == 'release' and not (native and expected['target_id']=='nano4g-n58s'):
         raise ValueError('release images do not expose Linnet Link readiness')
     started = time.monotonic()
     deadline = started + timeout
     session = None
     last = 'no responding endpoint'
+    previous_observation=None
     try:
         while time.monotonic() < deadline:
+            if cancelled is not None and cancelled():
+                raise RuntimeError('Startup observation stopped; inspect its saved transaction before continuing')
             try:
                 if session is None:
-                    session, device, _ = connect(serial_number=serial_number,
+                    session, device, _ = connect(port=port,serial_number=serial_number,
                         deadline_seconds=min(5, deadline-time.monotonic()))
                 session.timeout = min(2, max(.001, deadline-time.monotonic()))
                 identity = decode(session.status())
                 media = None
-                if library and identity['image_kind'] == 'os' and identity['healthy']:
+                native_storage = None
+                native_recovery = None
+                native_ready = True
+                if getattr(session.transport,'native_storage',False):
+                    from .nano4_link import storage_state
+                    native_storage=storage_state(session,identity)
+                    native_ready=(native_storage['state']==1 and native_storage['startup_confirmed'] and
+                                  native_storage['native_write_candidate_ready'])
+                    if decode(session.status()) != identity:
+                        raise RuntimeError('identity changed while reading native storage readiness')
+                if (progress is not None or native_recovery_handler is not None) and getattr(session.transport,'native_recovery',False):
+                    from .nano4_link import recovery_state
+                    native_recovery=recovery_state(session,identity)
+                if library and identity['image_kind'] == 'os' and identity['healthy'] and native_ready:
                     from .music import command
                     media = command(session, identity, 'library-state')['state']
                     if decode(session.status()) != identity:
@@ -91,21 +112,35 @@ def wait_ready(serial_number, *, expected=None, generation=None, library=False, 
                 if session is not None:
                     session.close()
                     session = None
+                if native and expected and expected.get('startup_diagnostics'):
+                    from .nano4_native_os import capture_startup_fault,NativeStartupFault
+                    fault=capture_startup_fault(port,expected)
+                    if fault is not None:raise NativeStartupFault(fault)
             else:
                 if expected and identity['target_id'] != expected['target_id']:
                     raise ValueError('device target differs from the expected image')
+                if native_recovery_handler is not None and native_recovery is not None:
+                    native_recovery_handler(session, identity, native_recovery)
+                if progress is not None:
+                    observation=dict(identity=identity,native_storage=native_storage,native_recovery=native_recovery,library=media)
+                    if observation!=previous_observation:
+                        progress(observation);previous_observation=observation
                 matches = not expected or (identity['profile'] == expected['profile'] and
                     identity['build_id'] == expected['build_id'] and identity['image_sha256'] == expected['sha256'])
                 matches = matches and (generation is None or identity['generation'] == generation)
                 last = f"{identity['image_kind']} {identity['build_id'][:12]}, generation {identity['generation']}, healthy={identity['healthy']}"
+                if native_storage is not None:
+                    last+=f", native storage={native_storage['state_name']}, startup confirmed={native_storage['startup_confirmed']}"
                 if media is not None:
                     last += f", library phase={media['phase']}, error={media['error']}"
                     if matches and media['error']:
                         raise RuntimeError(f'OS is running but library initialization failed: {last}')
                 if (time.monotonic() < deadline and matches and identity['image_kind'] == 'os' and
-                        identity['healthy'] and (not library or (media and media['phase'] == 3))):
-                    return dict(ready=True, device=device, identity=identity, library=media,
+                        identity['healthy'] and native_ready and (not library or (media and media['phase'] == 3))):
+                    result=dict(ready=True, device=device, identity=identity, library=media,
                                 elapsed_seconds=round(time.monotonic()-started, 3))
+                    if native_storage is not None:result['native_storage']=native_storage
+                    return result
             time.sleep(min(.1, max(0, deadline-time.monotonic())))
     finally:
         if session is not None:
@@ -122,8 +157,9 @@ def wait_upload_ready(session, device, identity, timeout=180):
     if identity.get('healthy'):
         return session, device, identity
     serial = device.get('serial_number')
+    native_port=device.get('port') if device.get('transport')=='nano4-native' else None
     target = identity['target_id']
-    if not serial:
+    if not serial and not native_port:
         session.close()
         raise RuntimeError('Waiting for startup requires a stable USB serial')
     deadline = time.monotonic() + timeout
@@ -132,7 +168,7 @@ def wait_upload_ready(session, device, identity, timeout=180):
         candidate = None
         ready = False
         try:
-            candidate, observed_device, observed = connect(serial_number=serial,
+            candidate, observed_device, observed = connect(port=native_port,serial_number=serial,
                 deadline_seconds=min(5, max(.1, deadline-time.monotonic())))
             confirmed = decode(candidate.status())
             if observed['target_id'] != target or confirmed['target_id'] != target:

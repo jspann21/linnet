@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -15,6 +16,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from tools.inspect.image import inspect
 from tools.studio.targets import TARGETS
+from tools.inspect.windows_runtime import powershell_executable
 
 SECTOR = 512
 ARTIFACTS = {"mbr.bin", "boot.los", "candidate.bin", "directory-original.bin",
@@ -265,19 +267,73 @@ def load_plan(path, expected_sha):
     return manifest, artifacts, firmware
 
 
+def rebind_plan(manifest, artifacts, output, device):
+    """Use the reviewed connection identity without changing any firmware bytes."""
+    prior = _device(json.loads(artifacts['device.json']))
+    device = _device(device)
+    storage = device['storage']
+    if (device['target_id'] != manifest['target_id'] or
+            any(storage[key] != prior['storage'][key] for key in
+                ('disk_bytes', 'sector_bytes', 'partition_offset', 'partition_bytes'))):
+        raise ValueError('Startup plan geometry differs from the reviewed iPod')
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=False)
+    for name, data in artifacts.items():
+        if name != 'device.json':
+            (output / name).write_bytes(data)
+    device_path = output / 'device.json'
+    save_json(device_path, device)
+    data = device_path.read_bytes()
+    entries = dict(manifest['artifacts'])
+    entries['device.json'] = dict(bytes=len(data), sha256=sha(data))
+    rebound = dict(manifest, expected_storage_serial=storage['disk_serial'],
+                   expected_linnet_usb_serial=device['linnet_usb_serial'], artifacts=entries)
+    path = output / 'plan.json'
+    save_json(path, rebound)
+    digest = sha(path.read_bytes())
+    load_plan(path, digest)
+    return path, digest
+
+
 def identify_disk(number, manifest):
     if os.name != "nt" or type(number) is not int or not 0 <= number <= 1024:
         raise RuntimeError("raw apply requires an explicit Windows disk number")
-    script = (f"$d=Get-Disk -Number {number} -ErrorAction Stop; "
-              "$d | Select-Object Number,FriendlyName,SerialNumber,Size,BusType,LogicalSectorSize | ConvertTo-Json -Compress")
-    result = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+    serial = manifest["expected_storage_serial"]
+    native_nano = (manifest.get("target_id") == "nano1g-a1137" and
+                   re.fullmatch(r"[A-F0-9]{16}", serial) is not None and
+                   serial == manifest.get("expected_linnet_usb_serial"))
+    script = f"$d=Get-Disk -Number {number} -ErrorAction Stop; "
+    fields = "Number,FriendlyName,SerialNumber,Size,BusType,LogicalSectorSize,IsBoot,IsSystem"
+    if native_nano:
+        script += ("$mounts=@(Get-Partition -DiskNumber $d.Number -ErrorAction Stop | "
+                   "Where-Object { $_.DriveLetter }); ")
+        fields += ",@{Name='Mount';Expression={if ($mounts.Count -eq 1) { [string]$mounts[0].DriveLetter }}}"
+    script += f"$d | Select-Object {fields} | ConvertTo-Json -Compress"
+    result = subprocess.run([powershell_executable(), "-NoProfile", "-NonInteractive", "-Command", script],
                             text=True, capture_output=True, timeout=15, check=True,
                             creationflags=subprocess.CREATE_NO_WINDOW)
     disk = json.loads(result.stdout)
     observed = (disk.get("Number"), str(disk.get("SerialNumber", "")).strip(),
                 int(disk.get("Size", 0)), int(disk.get("LogicalSectorSize", 0)))
     expected = (number, manifest["expected_storage_serial"], manifest["expected_device_bytes"], manifest.get("sector_bytes", SECTOR))
-    if observed != expected or "ipod" not in str(disk.get("FriendlyName", "")).casefold() or disk.get("BusType") not in (7, "USB"):
+    if observed != expected or disk.get("BusType") not in (7, "USB") or disk.get("IsBoot") or disk.get("IsSystem"):
+        raise RuntimeError("selected disk differs from the reviewed iPod")
+    friendly = str(disk.get("FriendlyName", "")).casefold()
+    if native_nano:
+        spec = TARGETS["nano1g-a1137"]["native_storage"]
+        mount = disk.get("Mount")
+        if (friendly != spec["friendly_name"].casefold() or observed[3] not in spec["sector_bytes"] or
+                not isinstance(mount, str) or re.fullmatch(r"[A-Za-z]", mount) is None or
+                disk.get("IsBoot") is not False or disk.get("IsSystem") is not False):
+            raise RuntimeError("selected disk is not the reviewed Nano 1G volume")
+        from tools.inspect.retail_device import detect
+        live = detect(mount + ":\\")
+        storage = live["storage"]
+        if (live["target_id"] != "nano1g-a1137" or live.get("identity_source") != "linnet-usb" or
+                live["linnet_usb_serial"] != serial or storage["drive"].casefold() != (mount + ":").casefold() or
+                (storage["disk_number"], storage["disk_serial"], storage["disk_bytes"], storage["sector_bytes"]) != expected):
+            raise RuntimeError("mounted Nano 1G identity differs from the reviewed disk")
+    elif "ipod" not in friendly:
         raise RuntimeError("selected disk differs from the reviewed iPod")
     return disk
 

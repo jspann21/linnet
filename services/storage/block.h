@@ -3,6 +3,13 @@
 #include "hal/api/ata.h"
 #define LINNET_BLOCK_QUEUE 8u
 #define LN_BLOCK_READ_AHEAD_DEFAULT 32u
+/* Keep request construction and queue admission on the same bounded policy.
+ * Native lease rotation inventories its retained namespace before retirement. */
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+#define LN_BLOCK_MAX_DEADLINE_US 120000000u
+#else
+#define LN_BLOCK_MAX_DEADLINE_US 30000000u
+#endif
 enum ln_block_op { LN_BLOCK_READ=1,LN_BLOCK_WRITE=2,LN_BLOCK_FLUSH=3,LN_BLOCK_STANDBY=4,LN_BLOCK_WAKE=5 };
 struct ln_block_completion { uint32_t request_id,generation,status,sectors_done; };
 struct ln_block_info {
@@ -53,6 +60,11 @@ void ln_block_step(uint32_t now);
 bool ln_block_take(uint32_t generation,struct ln_block_completion *out);
 void ln_block_cancel(uint32_t generation);
 void ln_block_snapshot(struct ln_block_info *out);
+#ifdef LINNET_N58_INITIAL_COMMISSION_CANDIDATE
+/* Private read-only handoff prerequisite: all slots fully released and no
+ * power/barrier task or writable-backend capability. No I/O is submitted. */
+bool ln_block_initial_commission_idle(void);
+#endif
 uint32_t ln_block_next_deadline(uint32_t now);
 /* The filesystem owner withdraws idle permission during mount/transactions. */
 void ln_block_allow_idle(bool allowed);
@@ -64,6 +76,9 @@ int ln_block_quiesce(uint32_t now,uint32_t deadline_us);
 /* Chainload barrier: drain and flush without spinning down a rotating disk. */
 int ln_block_quiesce_keep_awake(uint32_t now,uint32_t deadline_us);
 bool ln_block_resume(void);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+bool ln_block_resume_external(uint32_t now);
+#endif
 /* Explicit recovery is allowed only with no outstanding caller requests. */
 bool ln_block_recover(uint32_t now);
 /* Restrict all subsequent data requests and read-ahead to a discovered media

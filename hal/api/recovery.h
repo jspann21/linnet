@@ -32,7 +32,7 @@ enum ln_boot_timeline_stage {
     LN_BT_OS_STORAGE, LN_BT_OS_BLOCK, LN_BT_OS_FAT, LN_BT_OS_FILES,
     LN_BT_OS_PROOF, LN_BT_OS_CONFIRMED, LN_BT_OS_POLL, LN_BT_OS_REQUEST
 };
-#if !defined(LINNET_PROFILE_RELEASE)
+#if !defined(LINNET_PROFILE_RELEASE) && !defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE)
 void ln_recovery_timeline_begin(int loader, uint32_t c_entry);
 void ln_recovery_timeline_stamp(uint32_t stage);
 void ln_recovery_timeline_add(uint32_t counter, uint32_t value);

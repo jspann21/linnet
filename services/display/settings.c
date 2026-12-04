@@ -8,6 +8,10 @@
 #include "services/games/games.h"
 #include "linnet_build.h"
 #include "hal/api/ata.h"
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+#include "hal/api/power.h"
+#include "hal/s5l8720/input.h"
+#endif
 /* The backlight Off choice uses index 7. */
 enum { BACKLIGHT_OFF=7 };
 static const uint32_t seconds[]={0,5,10,15,30,60,120,0};
@@ -17,6 +21,15 @@ static const char *const shutdown_labels[]={"Off","1 min","2 min","5 min","10 mi
 static uint8_t shutdown_choice[2];
 static char shutdown_label[2][32];
 static uint32_t choice=4,revision,record_revision,battery_capacity=1200;
+enum {EDIT_BACKLIGHT=1u,EDIT_CLOCK=2u,EDIT_CAPACITY=4u,EDIT_SHUTDOWN=8u};
+static uint8_t record_edited;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+/* The native video backend has no external output. Its unused output flag
+ * in SETT byte 7 holds the orientation lock. Zero remains automatic. */
+#define N58_ROTATION_LOCK_BIT 32u
+#define EDIT_ROTATION 32u
+static bool rotation_locked;
+#endif
 /* SETT byte 7 bits 6..7: 0 Classic, 1 reserved, 2 Low, 3 High. */
 static uint8_t click_tone;
 /* SETT capacity word: bits 0..15 mAh, 16..18 attenuation (0..4),
@@ -93,7 +106,10 @@ void ln_display_settings_diagnostics(uint32_t words[8]){
     words[7]=(loaded?1u:0u)|(theme_loaded?2u:0u);
 }
 #endif
-void ln_display_settings_init(void){menus_loaded=false;about_loaded=false;about_phase=about_count=about_percent=0;about_ata_ready=false;about_ata_count=0;for(uint32_t i=0;i<LN_GAME_COUNT;++i)game_best[i]=0;shutdown_choice[0]=shutdown_choice[1]=0;clock_12=false;update_known=false;for(uint32_t i=0;i<5;++i)update_labels[i][0]=0;battery_capacity=1200;choice=4;click_tone=0;click_volume=4;click_output=LN_CLICK_AUTO;click_enabled=true;click_fallback_ready=click_changed=click_volume_changed=click_output_changed=click_enabled_changed=false;video_resume[0]=video_resume[1]=0;video_options=8u;revision=record_revision=0;loaded=dirty=false;record_first_dirty_at=record_last_dirty_at=0;theme_index=UINT32_MAX;theme_revision=0;theme_loaded=theme_dirty=theme_available=step_busy=prefs_dirty=prefs_menus=false;prefs_revision=0;ln_preferences_restore_brightness(100);for(uint32_t i=0;i<16;++i)photo_resume[i]=0;
+void ln_display_settings_init(void){record_edited=0;menus_loaded=false;about_loaded=false;about_phase=about_count=about_percent=0;about_ata_ready=false;about_ata_count=0;for(uint32_t i=0;i<LN_GAME_COUNT;++i)game_best[i]=0;shutdown_choice[0]=shutdown_choice[1]=0;clock_12=false;update_known=false;for(uint32_t i=0;i<5;++i)update_labels[i][0]=0;battery_capacity=1200;choice=4;click_tone=0;click_volume=4;click_output=LN_CLICK_AUTO;click_enabled=true;click_fallback_ready=click_changed=click_volume_changed=click_output_changed=click_enabled_changed=false;video_resume[0]=video_resume[1]=0;video_options=8u;revision=record_revision=0;loaded=dirty=false;record_first_dirty_at=record_last_dirty_at=0;theme_index=UINT32_MAX;theme_revision=0;theme_loaded=theme_dirty=theme_available=step_busy=prefs_dirty=prefs_menus=false;prefs_revision=0;ln_preferences_restore_brightness(100);for(uint32_t i=0;i<16;++i)photo_resume[i]=0;
+#if LINNET_RETAIL_CLICKER_ROUTING
+    click_output=LN_CLICK_BOTH;
+#endif
     (void)ln_ui_apple_font_load(0,0);
 #if LINNET_UI_WIDTH!=160u
     apple_font_loaded=false;apple_font_phase=0;
@@ -111,8 +127,17 @@ void ln_display_settings_init(void){menus_loaded=false;about_loaded=false;about_
 #endif
     save_deferred=save_unavailable=false;
 }
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+void ln_display_rotation_set(bool locked){
+    rotation_locked=locked;
+    ln_n58_input_rotation_lock(locked);
+    record_edited|=EDIT_ROTATION;
+    mark_record_dirty();
+    ++revision;
+}
+#endif
 bool ln_display_clock_12(void){return clock_12;}
-void ln_display_clock_toggle(void){clock_12=!clock_12;mark_record_dirty();++revision;}
+void ln_display_clock_toggle(void){clock_12=!clock_12;record_edited|=EDIT_CLOCK;mark_record_dirty();++revision;}
 uint32_t ln_display_backlight_timeout_us(void){return seconds[choice]*1000000u;}
 bool ln_display_backlight_off(void){return choice==BACKLIGHT_OFF;}
 uint32_t ln_display_settings_revision(void){return revision;}
@@ -132,12 +157,19 @@ const char *ln_display_settings_label(void){return labels[choice];}
 bool ln_display_settings_adjust(int32_t direction){
     if(!direction)return false;
     choice=direction<0?(choice?choice-1u:BACKLIGHT_OFF):(choice==BACKLIGHT_OFF?0u:choice+1u);
+    record_edited|=EDIT_BACKLIGHT;
     mark_record_dirty();++revision;return true;
 }
 /* Wait for the saved choice before allowing feedback, including saved Off. */
 const char *ln_display_click_label(void){return loaded||click_fallback_ready||click_changed?click_labels[click_tone]:"Click pitch: Loading...";}
 uint8_t ln_display_click_tone(void){return (loaded||click_fallback_ready||click_enabled_changed)&&click_enabled?click_tone:1u;}
-uint8_t ln_display_click_output(void){return click_output;}
+uint8_t ln_display_click_output(void){
+#if defined(LINNET_HEADPHONE_CLICKER) && !defined(LINNET_HARDWARE_CLICKER)
+    return LN_CLICK_HEADPHONES;
+#else
+    return click_output;
+#endif
+}
 const char *ln_display_click_output_label(void){
     return loaded||click_fallback_ready||click_output_changed?click_output_labels[click_output]:"Click output: Loading...";
 }
@@ -176,6 +208,7 @@ bool ln_auto_shutdown_adjust(bool headphones,int32_t direction){
     if(!direction)return false;
     uint8_t *value=&shutdown_choice[headphones?1:0];
     *value=direction<0?(*value?*value-1u:8u):(*value==8u?0u:*value+1u);
+    record_edited|=(uint8_t)(EDIT_SHUTDOWN<<(headphones?1u:0u));
     mark_record_dirty();++revision;return true;
 }
 static const char *auto_shutdown_label(uint32_t item){
@@ -195,6 +228,7 @@ const char *ln_battery_capacity_label(void){
 bool ln_battery_capacity_adjust(int32_t direction){
     if(!direction||(direction<0&&battery_capacity==50u)||(direction>0&&battery_capacity==10000u))return false;
     battery_capacity=direction<0?battery_capacity-50u:battery_capacity+50u;
+    record_edited|=EDIT_CAPACITY;
     mark_record_dirty();++revision;return true;
 }
 /* SETT stores display, photo, video, battery and music state in one current
@@ -228,8 +262,21 @@ static int read_record(uint8_t raw[480],uint32_t *offset,uint32_t *length){
     /* Commit only after the complete envelope has passed validation. */
     if(!loaded){
         ++revision;
-        if(!dirty&&(choice!=saved_choice||battery_capacity!=saved_capacity||clock_12!=saved_clock_12||shutdown_choice[0]!=(raw[15]&15u)||shutdown_choice[1]!=(raw[15]>>4))){
-            shutdown_choice[0]=raw[15]&15u;shutdown_choice[1]=raw[15]>>4;choice=saved_choice;battery_capacity=saved_capacity;clock_12=saved_clock_12;++revision;
+        /* Input can arrive during a slow mount. Restore every untouched field
+         * even when another field already has a queued session edit. */
+        if(!(record_edited&EDIT_BACKLIGHT)&&choice!=saved_choice){choice=saved_choice;++revision;}
+        if(!(record_edited&EDIT_CLOCK)&&clock_12!=saved_clock_12){clock_12=saved_clock_12;++revision;}
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+        if(!(record_edited&EDIT_ROTATION)){
+            rotation_locked=(raw[7]&N58_ROTATION_LOCK_BIT)!=0;
+            ln_n58_input_rotation_lock(rotation_locked);
+        }
+        saved_video_options&=(uint8_t)~16u;
+#endif
+        if(!(record_edited&EDIT_CAPACITY)&&battery_capacity!=saved_capacity){battery_capacity=saved_capacity;++revision;}
+        for(unsigned n=0;n<2;n++)if(!(record_edited&(EDIT_SHUTDOWN<<n))&&
+            shutdown_choice[n]!=((raw[15]>>(4u*n))&15u)){
+            shutdown_choice[n]=(raw[15]>>(4u*n))&15u;++revision;
         }
         if(!click_changed&&click_tone!=saved_tone){click_tone=saved_tone;++revision;}
         if(!click_volume_changed&&click_volume!=4u-attenuation){click_volume=(uint8_t)(4u-attenuation);++revision;}
@@ -245,6 +292,9 @@ static int write_record(uint8_t raw[480],const uint8_t *data,uint32_t length,boo
     uint32_t index=ln_read_le32(photo_resume+4),flags=ln_read_le32(photo_resume+8);
     if(index>65535u||(flags&255u)>5u||((flags>>8)&255u)>3u||(flags>>16)>2u)return 0;
     uint8_t packed7=(uint8_t)((clock_12?1u:0u)|((video_options&3u)<<1)|(((video_options>>2)&1u)<<3)|(((video_options&8u)?0u:1u)<<4)|(((video_options>>4)&1u)<<5)|(click_tone<<6));
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    packed7=(uint8_t)((packed7&~N58_ROTATION_LOCK_BIT)|(rotation_locked?N58_ROTATION_LOCK_BIT:0u));
+#endif
     uint8_t packed14=(uint8_t)((flags&7u)|(((flags>>8)&3u)<<3)|(((flags>>16)&3u)<<5));
     uint8_t packed15=(uint8_t)(shutdown_choice[0]|(shutdown_choice[1]<<4));
     uint32_t packed_capacity=battery_capacity|((4u-click_volume)<<16)|((uint32_t)click_output<<19)|(click_enabled?0u:1u<<21);
@@ -504,12 +554,22 @@ static void settings_work(bool may_write,bool presented,uint32_t presented_revis
     if(!theme_loaded&&(ln_storage_capacity(LN_STORAGE_THEME0)!=512u||ln_storage_capacity(LN_STORAGE_THEME1)!=512u)){
         theme_loaded=true;theme_available=theme_dirty=prefs_dirty=false;++revision;
     }
-    if(!ln_storage_prepared()){
+    bool boot_settings=false;
+#ifdef LINNET_N58_BOOT_SETTINGS_PROGRAM_CANDIDATE
+    extern bool ln_n58_boot_settings_available(void);
+    boot_settings=ln_n58_boot_settings_available();
+    if(!boot_settings){click_defaults_ready();return;}
+#endif
+    if(!loaded){
+        uint8_t raw[480];uint32_t offset,length;
+        (void)read_record(raw,&offset,&length);
+    }
+    if(!boot_settings&&!ln_storage_prepared()){
         int prepared=ln_storage_prepare_writes();
         if(prepared!=1){if(prepared<0){click_defaults_ready();if(!save_unavailable){save_unavailable=true;++revision;}}return;}
     }
     if(save_unavailable){save_unavailable=false;++revision;}
-    theme_step(presented,presented_revision,flush);
+    if(!boot_settings)theme_step(presented,presented_revision,flush);
     if(loaded&&!dirty)return;
     if(!flush&&dirty&&!record_publish_due())return;
     uint8_t raw[480];uint32_t offset,bytes;
@@ -548,7 +608,7 @@ bool ln_display_update_status(const char *build,const uint32_t state[16],uint32_
     char short_id[13];uint32_t n=0;while(n<12&&build[n]){short_id[n]=build[n];++n;}short_id[n]=0;
     update_text(update_labels[0],"Build: ",short_id);
     update_text(update_labels[1],"Saved OS: ",!state[1]||!state[2]?"unavailable":state[5]==0?"slot A":state[5]==1?"slot B":"none");
-    const char *candidate=!state[1]||!state[2]?"unavailable":state[11]?"uploading":state[6]>1?"none":state[7]?(state[6]==0?"slot A checking":"slot B checking"):state[6]==0?"slot A staged":"slot B staged";
+    const char *candidate=state[11]?"staging":!state[1]||!state[2]?"unavailable":state[6]>1?"none":state[7]?(state[6]==0?"slot A checking":"slot B checking"):state[6]==0?"slot A staged":"slot B staged";
     update_text(update_labels[2],"Update: ",candidate);
     if(state[15]){
         char digits[11];uint32_t value=state[15],count=0;char reverse[10];
@@ -563,7 +623,39 @@ bool ln_display_update_status(const char *build,const uint32_t state[16],uint32_
     update_known=true;return true;
 }
 static bool text_equal(const char *a,const char *b){if(!a)return false;while(*a&&*a==*b){++a;++b;}return *a==*b;}
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+static const char *battery_number(char *out,const char *label,uint32_t value,const char *units){
+    char reverse[10];uint32_t count=0,at=0;
+    while(*label)out[at++]=*label++;
+    do{reverse[count++]=(char)('0'+value%10u);value/=10u;}while(value);
+    while(count)out[at++]=reverse[--count];
+    while(*units)out[at++]=*units++;
+    out[at]=0;return out;
+}
+static const char *nano_battery_text(const char *key){
+    struct ln_power_state power;ln_power_snapshot(&power);
+    bool valid=(power.flags&LINNET_POWER_BATTERY_VALID)!=0;
+    static char percent[24],voltage[24];
+    if(text_equal(key,"Battery capacity"))
+        return valid?battery_number(percent,"Estimated level: ",power.battery_percent,"%"):"Level unavailable";
+    if(text_equal(key,"Installed battery rating"))
+        return valid?battery_number(voltage,"Cell: ",power.battery_mv," mV"):"Voltage unavailable";
+    if(text_equal(key,"SELECT/RIGHT +50 mAh")||
+       text_equal(key,"SELECT/RIGHT +50 mAh  LEFT -50 mAh")){
+        if(power.flags&LINNET_POWER_CHARGING)return "Charging";
+        if(power.flags&LINNET_POWER_USB)return "USB power connected";
+        return "Running on battery";
+    }
+    if(text_equal(key,"LEFT -50 mAh"))return "";
+    return 0;
+}
+#endif
 const char *ln_display_settings_text(const struct ln_ui_node*n,uint32_t item,const char*fallback){
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    const char *battery=nano_battery_text(n->text);
+    if(battery)return battery;
+    if(n->kind==LN_UI_VIRTUAL_LIST&&item==2u&&text_equal(n->text,"Automatic shutdown"))return "Battery status";
+#endif
     if(n->kind==LN_UI_TEXT&&update_known){
         static const char *const keys[]={"Update build","Update saved","Update candidate","Update health","Update history"};
         for(uint32_t i=0;i<5;++i)if(text_equal(n->text,keys[i]))return update_labels[i];

@@ -5,8 +5,8 @@ static void scr_label_number(const struct ln_ui_canvas_context *c,int32_t x,int3
     arcade_text(c,x,y,line,ink,true);
 }
 static void scr_draw(const struct ln_ui_canvas_context *c){
-    const bool small=LINNET_UI_WIDTH==220;
-    const int32_t w=LINNET_UI_WIDTH,h=LINNET_UI_HEIGHT;
+    const bool small=GAME_DRAW_WIDTH==220;
+    const int32_t w=GAME_DRAW_WIDTH,h=GAME_DRAW_HEIGHT;
     const int32_t lane_y[3]={small?40:57,small?76:106,small?112:155};
     const int32_t lane_h=small?30:42,rail_l=small?48:62,rail_r=w-(small?18:24);
     const int32_t rail_w=rail_r-rail_l,timeline_y=small?148:208;

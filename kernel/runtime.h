@@ -23,6 +23,10 @@ void ln_runtime_power_checkpoint(void);
 #endif
 /* Called after the reboot ACK drains; cleanup runs in the outer executive. */
 void ln_runtime_restart(void);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+void ln_runtime_save_player_defaults(void);
+void ln_runtime_request_disk_mode(void);
+#endif
 /* Main loop only: media/storage callbacks must unwind before shutdown. */
 void ln_runtime_restart_step(void);
 #if !defined(LINNET_PROFILE_RELEASE)

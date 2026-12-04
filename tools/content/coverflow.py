@@ -303,7 +303,8 @@ def remove_tracks(source: Path, before: bytes, after: bytes, output: Path) -> No
 
 
 def prepare(database: bytes, root: Path, output: Path, *, originals: dict[int, Image.Image] | None = None,
-            cache=None, bypass_cache: bool = False, row_major: bool = False, packed: bool = False) -> None:
+            cache=None, bypass_cache: bool = False, row_major: bool = False, packed: bool = False,
+            art_directory: Path | None = None) -> None:
     from .music import validate_database, TRACK
     from .publish import _bounded
     validate_database(database)
@@ -349,7 +350,8 @@ def prepare(database: bytes, root: Path, output: Path, *, originals: dict[int, I
                 elif art != 0xffffffff:
                     path_offset, source_side, _, _, art_bytes = struct.unpack_from('<IHHII', database, art_at + art * 32 + 8)
                     path = text(path_offset)
-                    raw = _bounded(root / path.lstrip('/'), art_bytes)
+                    art_source = root / path.lstrip('/') if art_directory is None else art_directory / Path(path).name
+                    raw = _bounded(art_source, art_bytes)
                     pixels = struct.unpack(f'<{source_side * source_side}H', raw[:source_side * source_side * 2])
                     cover = Image.new('RGB', (source_side, source_side))
                     cover.putdata([((p >> 11) * 255 // 31, ((p >> 5) & 63) * 255 // 63, (p & 31) * 255 // 31) for p in pixels])

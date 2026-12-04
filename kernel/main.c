@@ -4,6 +4,16 @@
 #include "hal/api/platform.h"
 #include "boot/include/linnet_boot.h"
 #include "linnet_build.h"
+#ifdef LINNET_N58_BRINGUP
+#include "hal/s5l8720/os_usb.h"
+#include "hal/s5l8720/startup_trace.h"
+#endif
+#ifdef LINNET_N58_RECOVERY_CANDIDATE
+#include "hal/s5l8720/recovery.h"
+#endif
+#ifdef LINNET_N58_ROOT_PREPARE_CANDIDATE
+#include "hal/s5l8720/root_prepare.h"
+#endif
 #if defined(LINNET_TARGET_CLASSIC6G_N25) && defined(LINNET_IMAGE_BOOT) && defined(LINNET_PROFILE_RELEASE)
 #include "hal/s5l8702/boot_state.h"
 #endif
@@ -21,7 +31,10 @@
 #endif
 #if !defined(LINNET_PROFILE_RELEASE)
 #include "hal/api/recovery.h"
+#if !defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE)
+#define LN_GENERIC_DEVELOPMENT 1
 #include "kernel/development.h"
+#endif
 #endif
 #if defined(LINNET_STORAGE)
 #include "services/storage/storage.h"
@@ -53,6 +66,18 @@ _Noreturn void ln_panic(uint32_t reason, uint32_t pc, uint32_t status)
     uint32_t masked_status;
     __asm__ volatile("mrs %0, cpsr\n\torr %0, %0, #0xc0\n\tmsr cpsr_c, %0"
                      : "=&r"(masked_status) :: "memory");
+#ifdef LINNET_N58_BRINGUP
+    volatile uint32_t *handoff=(volatile uint32_t *)(uintptr_t)(LINNET_MAILBOX_ADDRESS+0x100u);
+    handoff[13]=reason;handoff[14]=pc;handoff[15]=status;
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    /* Keep the bounded fault observer alive without admitting another
+     * command or retiring a queued Link action. Cold recovery owns replay. */
+    ln_n58_startup_trace(250,reason,pc,status);
+    bool fault_usb=ln_n58_os_usb_fault();
+#else
+    ln_n58_os_return();
+#endif
+#endif
 #if !defined(LINNET_PROFILE_RELEASE)
     struct ln_crash_record record;
     uint8_t encoded[LINNET_CRASH_MAILBOX_SIZE];
@@ -81,7 +106,7 @@ _Noreturn void ln_panic(uint32_t reason, uint32_t pc, uint32_t status)
     (void)pc;
     (void)status;
 #endif
-#if defined(LINNET_PROFILE_RELEASE)
+#if !defined(LN_GENERIC_DEVELOPMENT)
 #if defined(LINNET_PLATFORM_CORE) && (defined(LINNET_IMAGE_OS) || defined(LINNET_STORAGE))
     ln_core_watchdog_arm();
 #endif
@@ -95,9 +120,17 @@ _Noreturn void ln_panic(uint32_t reason, uint32_t pc, uint32_t status)
     /* Keep a successful field display readable for eight seconds. Only finite
      * elapsed-time progress renews the watchdog; a stalled LCD/CPU still resets.
      * The instruction budget also ends the dwell if the timer stops. */
-    if(fault_visible){uint32_t started=ln_time_us(),renewed=started;
+#if defined(LINNET_N58_BRINGUP) && defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE)
+    if(fault_visible||fault_usb){
+#else
+    if(fault_visible){
+#endif
+        uint32_t started=ln_time_us(),renewed=started;
         for(uint32_t budget=80000000u;budget;--budget){uint32_t now=ln_time_us();
             if(now-started>=8000000u)break;
+#if defined(LINNET_N58_BRINGUP) && defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE)
+            if(fault_usb&&!ln_n58_os_usb_poll())break;
+#endif
             if(now-renewed>=100000u){ln_core_watchdog_feed();renewed=now;}
         }
     }
@@ -109,7 +142,7 @@ _Noreturn void ln_panic(uint32_t reason, uint32_t pc, uint32_t status)
 #else
     (void)ln_lcd_fill(0xf800u);
 #endif
-#if !defined(LINNET_PROFILE_RELEASE)
+#ifdef LN_GENERIC_DEVELOPMENT
     ln_recovery_return(reason);
 #elif defined(LINNET_PLATFORM_CORE) && (defined(LINNET_IMAGE_OS) || defined(LINNET_STORAGE))
     /* Terminal faults, including a rejected PMU shutdown, must still reset
@@ -121,7 +154,11 @@ _Noreturn void ln_panic(uint32_t reason, uint32_t pc, uint32_t status)
 
 _Noreturn void ln_main(void)
 {
-#if !defined(LINNET_PROFILE_RELEASE)
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_runtime_save_player_defaults();
+    ln_n58_startup_trace(10,0,0,0);
+#endif
+#ifdef LN_GENERIC_DEVELOPMENT
     uint32_t c_entry=ln_time_us();
 #endif
 #if defined(LINNET_OS_CRC_IRAM)
@@ -129,7 +166,7 @@ _Noreturn void ln_main(void)
      * snapshot checksum and before interrupts or other CRC users are active. */
     (void)ln_crc32_os_iram_init();
 #endif
-#if !defined(LINNET_PROFILE_RELEASE)
+#ifdef LN_GENERIC_DEVELOPMENT
 #if defined(LINNET_IMAGE_BOOT)
     if (!ln_recovery_init(1)) ln_panic(15,0,0);
     ln_recovery_timeline_begin(1,c_entry);
@@ -140,32 +177,35 @@ _Noreturn void ln_main(void)
 #endif
     ln_platform_quiesce();
     if (!ln_platform_dma_idle()) ln_panic(16,0,0);
+#if defined(LINNET_N58_RECOVERY_CANDIDATE) && !defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE)
+    ln_n58_recovery_main();
+#endif
     bool audio_idle = ln_platform_audio_idle();
 #if defined(LINNET_PLATFORM_CORE) && defined(LINNET_IMAGE_BOOT)
     /* Keep the resident anchor available after a failed boost: recovery
      * increments generation before restoring Boot, which skips this attempt.
      * Release retains its existing fault display and watchdog reset path. */
-#if !defined(LINNET_PROFILE_RELEASE)
+#ifdef LN_GENERIC_DEVELOPMENT
     ln_recovery_timeline_clock(5u);
     if(ln_recovery_generation()==0u)
 #endif
     {
         uint32_t clock_skip=audio_idle?ln_platform_boot_clock_ready():6u;
-#if !defined(LINNET_PROFILE_RELEASE)
+#ifdef LN_GENERIC_DEVELOPMENT
         if(clock_skip)ln_recovery_timeline_clock(clock_skip);
 #endif
         if(!clock_skip){
-#if !defined(LINNET_PROFILE_RELEASE)
+#ifdef LN_GENERIC_DEVELOPMENT
             ln_recovery_timeline_clock(2u);
 #endif
             bool clock_ready=ln_core_clock_set(LINNET_ACTIVE_CLOCK_HZ);
-#if !defined(LINNET_PROFILE_RELEASE)
+#ifdef LN_GENERIC_DEVELOPMENT
             ln_recovery_timeline_clock(clock_ready?3u:4u);
 #endif
             if(!clock_ready)ln_panic(30,13,ln_core_clock_failure());
 #if defined(LINNET_STORAGE)
             int hash_iram=ln_sha256_boot_iram_init();
-#if !defined(LINNET_PROFILE_RELEASE)
+#ifdef LN_GENERIC_DEVELOPMENT
             if(hash_iram)ln_recovery_timeline_hash_iram();
 #else
             (void)hash_iram;
@@ -181,7 +221,7 @@ _Noreturn void ln_main(void)
     ln_platform_cache_marker(0xca0cu);
 #endif
 #endif
-#if !defined(LINNET_PROFILE_RELEASE)
+#ifdef LN_GENERIC_DEVELOPMENT
     if (!ln_development_init()) ln_panic(17,0,0);
 #if defined(LINNET_AUDIO) && defined(LINNET_AUDIO_CACHE_DIAGNOSTIC)
     ln_platform_cache_marker(0xca0du);
@@ -234,7 +274,7 @@ _Noreturn void ln_main(void)
     bool first_frame = ln_lcd_fill(0x07e0u);
     if (!first_frame) ln_panic(8,0,0);
 #endif
-#if !defined(LINNET_PROFILE_RELEASE)
+#ifdef LN_GENERIC_DEVELOPMENT
     uint32_t readiness = LINNET_BOOT_HEALTH_MEMORY | LINNET_BOOT_HEALTH_SERVICES |
         LINNET_BOOT_HEALTH_STORAGE_RESOLVED;
 #if defined(LINNET_STORAGE)
@@ -251,7 +291,7 @@ _Noreturn void ln_main(void)
 #else
     (void)audio_idle;
     (void)first_frame;
-#if defined(LINNET_PLATFORM_CORE) && (defined(LINNET_IMAGE_OS) || defined(LINNET_STORAGE))
+#if defined(LINNET_PLATFORM_CORE) && (defined(LINNET_IMAGE_OS) || defined(LINNET_STORAGE)) && !defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE)
     ln_core_watchdog_arm();
 #endif
 #endif
@@ -259,14 +299,56 @@ _Noreturn void ln_main(void)
     bool cache_first_cycle=true;
 #endif
     #if defined(LINNET_STORAGE)
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_startup_trace(43,0,0,0);
+#endif
     ln_storage_init();
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_startup_trace(44,0,0,0);
+    /* Initial native source admission performs bounded synchronous work,
+     * including source hashing and four-chip identification. Arm the runtime
+     * watchdog when control returns to the asynchronous executive, not before
+     * that admission. Subsequent NAND work remains deadline/owner polled. */
+    ln_core_watchdog_arm();
+    ln_n58_startup_trace(45,0,0,0);
+#endif
     LN_CACHE_FIRST_MARK(0xca10u);
     #endif
+#ifdef LINNET_N58_BRINGUP
+    if(!ln_n58_os_usb_init())ln_panic(30,15,0);
+#endif
 #if defined(LINNET_AUDIO)
+
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_executive_boundary=46;
+#endif
     extern void ln_music_init(void);ln_music_init();
     LN_CACHE_FIRST_MARK(0xca11u);
 #endif
     for (;;) {
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_executive_boundary=50;
+#endif
+#ifdef LINNET_N58_BRINGUP
+        if(!ln_n58_os_usb_poll())ln_panic(30,16,0);
+#endif
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+        /* A terminal native mount/update failure retains its durable journal.
+         * Expose the bounded fault record, then let cold recovery inspect it;
+         * do not strand an unconfirmed OS without a controlled recovery path. */
+        uint32_t storage_failure;
+        if(ln_storage_failed(&storage_failure)){
+            /* Preserve the native cause before panic replaces the last startup
+             * boundary. This copies CPU diagnostics only; no owner is retried. */
+            uint32_t diagnostic[14]={0};ln_n58_recovery_diagnostics(diagnostic);
+            ln_n58_startup_trace(249,diagnostic[0],diagnostic[1],diagnostic[6]);
+            ln_panic(33,9,storage_failure);
+        }
+        if(ln_n58_recovery_os_state(0)==2u){
+            uint32_t diagnostic[14];ln_n58_recovery_diagnostics(diagnostic);
+            ln_panic(33,diagnostic[0],diagnostic[1]);
+        }
+#endif
 #if LINNET_RUNTIME_POWER_POLICY && defined(LINNET_IMAGE_OS)
         ln_runtime_power_begin();
 #endif
@@ -390,6 +472,10 @@ _Noreturn void ln_main(void)
 #if defined(LINNET_AUDIO)
         LN_CACHE_FIRST_MARK(0xca12u);
         LN_TIMING_BEGIN(music_started);
+
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_executive_boundary=52;
+#endif
         extern void ln_music_step(void);
 #if defined(LINNET_VIDEO)
         extern bool ln_video_active(void);extern bool ln_video_playback_pending(void);
@@ -405,23 +491,38 @@ _Noreturn void ln_main(void)
 #if defined(LINNET_STORAGE)
         LN_CACHE_FIRST_MARK(0xca14u);
         LN_TIMING_BEGIN(storage_started);
+
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_executive_boundary=53;
+#endif
         ln_storage_step_deferred();
+#ifdef LINNET_N58_ROOT_PREPARE_CANDIDATE
+        ln_n58_root_prepare_poll();
+#endif
 #if defined(LINNET_TARGET_CLASSIC6G_N25) && defined(LINNET_IMAGE_BOOT) && defined(LINNET_PROFILE_RELEASE)
         if(setup_disk && ln_storage_mounted() && !ln_storage_busy()){
             if(!ln_storage_quiesce() || !ln_platform_enter_disk_mode(ln_storage_disk_sector_bytes()))
                 ln_panic(30,14,0);
         }
 #endif
+
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_executive_boundary=54;
+#endif
         ln_storage_boot();
 #if defined(LINNET_PLATFORM_CORE) && defined(LINNET_IMAGE_OS)
         first_frame=ln_runtime_first_frame_ready();
 #endif
-#if !defined(LINNET_PROFILE_RELEASE)
+#ifdef LN_GENERIC_DEVELOPMENT
         if(first_frame)readiness|=LINNET_BOOT_HEALTH_FIRST_FRAME;
         if(!ln_storage_busy()){
             readiness|=LINNET_BOOT_HEALTH_STORAGE_RESOLVED;ln_development_health(readiness);
             if(readiness==LINNET_BOOT_HEALTH_ALL)ln_recovery_mark_healthy();
         }
+#endif
+
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_executive_boundary=55;
 #endif
         ln_storage_healthy(LINNET_BOOT_HEALTH_MEMORY|LINNET_BOOT_HEALTH_SERVICES|LINNET_BOOT_HEALTH_STORAGE_RESOLVED|
             (first_frame?LINNET_BOOT_HEALTH_FIRST_FRAME:0u)|(audio_idle?LINNET_BOOT_HEALTH_AUDIO_IDLE:0u));
@@ -430,10 +531,14 @@ _Noreturn void ln_main(void)
 #endif
 #if defined(LINNET_PLATFORM_CORE) && defined(LINNET_IMAGE_OS)
         LN_CACHE_FIRST_MARK(0xca16u);
+
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_executive_boundary=56;
+#endif
         ln_runtime_step();
         LN_CACHE_FIRST_MARK(0xca17u);
 #endif
-#if !defined(LINNET_PROFILE_RELEASE)
+#ifdef LN_GENERIC_DEVELOPMENT
         LN_CACHE_FIRST_MARK(0xca18u);
         LN_TIMING_BEGIN(link_started);
         ln_development_poll();
@@ -446,6 +551,10 @@ _Noreturn void ln_main(void)
         LN_TIMING_END(link_started,2);
 #else
 #if defined(LINNET_PLATFORM_CORE) && (defined(LINNET_IMAGE_OS) || defined(LINNET_STORAGE))
+
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_executive_boundary=57;
+#endif
         ln_core_watchdog_feed();
 #else
         __asm__ volatile("nop");
@@ -455,6 +564,10 @@ _Noreturn void ln_main(void)
         LN_CACHE_FIRST_MARK(0xca1au);
 #if LINNET_RUNTIME_POWER_POLICY
         ln_runtime_power_end();
+#endif
+
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+    ln_n58_executive_boundary=58;
 #endif
         ln_runtime_idle();
         LN_CACHE_FIRST_MARK(0xca1bu);

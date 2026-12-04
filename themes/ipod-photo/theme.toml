@@ -3,7 +3,7 @@ id = "linnet.theme.ipod-photo"
 name = "iPod Photo"
 style = "apple-photo"
 layout = "ipod-photo"
-targets = ["photo4g-p98"]
+targets = ["photo4g-p98", "nano1g-a1137"]
 font = "../../sdk/assets/font-sans14.json"
 font_license = "../../sdk/assets/FONT-LICENSE.txt"
 

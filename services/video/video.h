@@ -17,6 +17,11 @@ bool ln_video_open(const char *path);
 struct ln_fat32_file;
 bool ln_video_open_file(const struct ln_fat32_file *,const char *title);
 void ln_video_step(void);
+#ifdef LINNET_N58_NATIVE_STORAGE_CANDIDATE
+/* Choose the optional foreground turn; the ordinary producer and LCD turns
+ * remain mandatory. This observes the current decoded future horizon only. */
+bool ln_video_producer_turn(void);
+#endif
 void ln_video_stop(void);
 bool ln_video_active(void);
 /* Successful end of playback, after its resources have drained. Cleared by
@@ -49,7 +54,7 @@ void ln_video_presented(void);
 void ln_video_resume_get(uint32_t out[2]);
 void ln_video_resume_set(const uint32_t in[2]);
 uint32_t ln_video_deadline(uint32_t now);
-#if !defined(LINNET_PROFILE_RELEASE)
+#if !defined(LINNET_PROFILE_RELEASE) || defined(LINNET_N58_LINK_CANDIDATE)
 void ln_video_diagnostics(uint32_t out[32]);
 #endif
 #if !defined(LINNET_PROFILE_RELEASE)

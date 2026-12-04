@@ -33,12 +33,17 @@ struct ln_fat32_config {
               uint8_t *sector, uint32_t generation);
     /* Optional contiguous READ/WRITE transfer, with the same polling and
      * buffer ownership as io; completion covers exactly sectors sectors.
-     * Writes are bounded to eight sectors. */
+     * Writes are bounded to eight sectors, or 32 for the separately admitted
+     * Nano inactive-slot update workspace. */
     int (*sectors_io)(void *context, enum ln_fat32_io operation, uint64_t lba, uint8_t *buffer,
                         uint32_t sectors, uint32_t generation);
     void *context;
     uint64_t disk_sectors;
     bool writable;
+#if defined(LINNET_N58_NATIVE_STORAGE_CANDIDATE) && defined(LINNET_IMAGE_OS)
+    /* Enabled only by the owner of a validated inactive-slot update. */
+    bool update_batch;
+#endif
 };
 struct ln_fat32_file {
     uint32_t cluster, size, epoch;

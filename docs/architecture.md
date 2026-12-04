@@ -25,7 +25,8 @@ compiler also discovers. These screens are compiled into the OS; see the
 [UI SDK](../sdk/README.md) for templates and menu integration.
 
 Targets select their HAL, memory layout, capabilities, and presentation through
-manifests. Photo, Video, and monochrome 4G use PP502x; Classic uses S5L8702.
+manifests. Nano 1G, Photo, Video, and monochrome 4G use PP502x. Classic uses
+S5L8702, and Nano 4G uses S5L8720.
 See the [porting guide](../targets/README.md) for source resolution and validation.
 
 Optional runtime power policies consume workload hints through
@@ -52,8 +53,8 @@ paths retain complete checksum coverage and progress boundaries.
 Development screenshot checksums share the same immutable byte table while
 retaining their existing single-pass pixel copy and checksum order.
 
-Native installation preserves the original Apple firmware for the MENU startup
-chooser. The loader checks its target, length, hash, and configuration before
+Models with a MENU startup chooser preserve the original Apple firmware for
+that chooser. Nano 4G boots Linnet only and restores Apple through removal. The loader checks its target, length, hash, and configuration before
 handoff. Boot installation is separate from an A/B OS update and uses its own
 backup-bound procedure. Classic's NOR bootstrap differs from the PortalPlayer
 directory installer; see the [bootstrap map](bootstrap-tooling.md).
@@ -62,9 +63,9 @@ Startup code depends on target-specific RAM initialization, CPU/COP ownership,
 reserved memory, and quiescent DMA. An image passing container checks does not
 prove those hardware conditions.
 
-Development and trace images include Link and diagnostics. Release builds remove
-the developer transport, injection, screenshot, and crash services; the release
-verifier checks their exclusion.
+Development and trace builds include Link diagnostics. The standard User builds
+exclude the developer transport. Nano 4G User firmware exposes native Link for
+Media Manager operations, including screenshots, updates and Disk Mode.
 
 ## Runtime and media
 

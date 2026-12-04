@@ -18,6 +18,10 @@ import unicodedata
 import zlib
 from . import SourceError
 
+from tools.studio.targets import TARGETS
+
+PACKED_TARGETS = frozenset(name for name, spec in TARGETS.items() if spec.get('photo_grid', {}).get('packed'))
+
 HEADER, ALBUM, PHOTO, LEVEL, TILE = 512, 32, 64, 24, 12
 PACK_COUNT, PACK_LIMIT = 32, 1 << 27
 MAX_FILE, MAX_PHOTOS, MAX_ALBUMS, MAX_TILES = 0x7fffffff, 65535, 4096, 1_000_000
@@ -531,6 +535,7 @@ def _pack_bucket(name):
 
 def compile_photos(source, output, *, max_dimension=640, viewport_width=220,
                    viewport_height=156, fallback_paths=None, excluded=None, additional_sources=None,
+                   excluded_directories=(),
                    progress=None, checkpoint=None, cache_dir=None, target=None, grid_output=None):
     """Prepare a folder into one .pimg; optional mapping names existing JPEG copies.
 
@@ -541,7 +546,7 @@ def compile_photos(source, output, *, max_dimension=640, viewport_width=220,
     from PIL import __version__ as pillow_version
     check = checkpoint or (lambda: None)
     check()
-    packed_target = target in ('video5g-m25', 'classic6g-n25')
+    packed_target = target in PACKED_TARGETS
     source, output = Path(source).resolve(), Path(output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     grid_shape = None
@@ -581,7 +586,10 @@ def compile_photos(source, output, *, max_dimension=640, viewport_width=220,
     paths = []
     for path in source.rglob('*'):
         check()
-        relative = path.relative_to(source).as_posix().casefold()
+        relative_path = path.relative_to(source)
+        if relative_path.parts[0].casefold() in excluded_directories:
+            continue
+        relative = relative_path.as_posix().casefold()
         if path.suffix.lower() in EXTENSIONS and relative not in excluded and path.is_file():
             if path.is_symlink() or not path.resolve().is_relative_to(source):
                 raise ValueError('photo source links may not escape or alias the source tree')
