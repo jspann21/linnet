@@ -11,6 +11,10 @@ first-generation iPod nano, and fourth-generation monochrome iPods. The project
 includes a bootloader, kernel, on-device interface, Windows Media Manager, USB
 development tools, and a UI simulator.
 
+https://github.com/user-attachments/assets/b5c9ecfe-513f-4f01-98e7-470ef95d8146
+
+[Download the Linnet OS promo](assets/linnet-os-promo.mp4?raw=1) · 30 seconds · MP4 · 9.76 MB
+
 - **Share music with Apple software.** Prepare compatible iTunes-synced music
   for Linnet, and add supported MP3s from `/Music` to the Apple library.
   See [sharing requirements](docs/apple-stock-music.md#supported-boundary).
